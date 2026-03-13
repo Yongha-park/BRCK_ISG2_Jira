@@ -7,7 +7,7 @@
 function doGet(e) {
   return HtmlService.createTemplateFromFile('index').evaluate()
     .setTitle('BRCK ISG2 이슈 트래킹 시스템')
-    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT);
 }
 function include(filename) {
   return HtmlService.createHtmlOutputFromFile(filename).getContent();
@@ -16,6 +16,70 @@ function setupAuth() {
   DriveApp.getRootFolder();
   SpreadsheetApp.getActiveSpreadsheet();
   Logger.log('권한 승인 완료!');
+}
+
+// ─── 공통 보안/유틸 ──────────────────────────────────────────────────────────
+function makeId(prefix) {
+  return prefix + '-' + Utilities.getUuid();
+}
+function _toHex(bytes) {
+  return bytes.map(function(b) {
+    const v = (b < 0) ? b + 256 : b;
+    return ('0' + v.toString(16)).slice(-2);
+  }).join('');
+}
+function hashPassword(raw) {
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(raw), Utilities.Charset.UTF_8);
+  return 'sha256$' + _toHex(digest);
+}
+function verifyPassword(raw, stored) {
+  if (!stored) return false;
+  const candidate = String(raw || '');
+  const saved = String(stored);
+  if (saved.indexOf('sha256$') === 0) return hashPassword(candidate) === saved;
+  // 레거시 호환(마이그레이션 전)
+  return saved === candidate || saved === "'" + candidate;
+}
+function requireRole(payload, roles) {
+  const role = payload && payload.actorRole ? String(payload.actorRole) : '';
+  if (!role || roles.indexOf(role) === -1) {
+    return { ok: false, error: { success: false, msg: '권한이 없습니다.' } };
+  }
+  return { ok: true };
+}
+function requireSelfOrRole(payload, roles) {
+  const roleCheck = requireRole(payload, roles);
+  if (roleCheck.ok) return roleCheck;
+  const actorEmail = payload && payload.actorEmail ? String(payload.actorEmail) : '';
+  const targetEmail = payload && payload.email ? String(payload.email) : '';
+  if (actorEmail && targetEmail && actorEmail === targetEmail) return { ok: true };
+  return roleCheck;
+}
+function getOrCreateAppFolder(folderName) {
+  const root = DriveApp.getRootFolder();
+  const folders = root.getFoldersByName(folderName);
+  if (folders.hasNext()) return folders.next();
+  return root.createFolder(folderName);
+}
+function validateAndBuildBlob(payload) {
+  const allowed = {
+    'application/pdf': true,
+    'image/png': true,
+    'image/jpeg': true,
+    'image/jpg': true,
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': true,
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document': true,
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation': true,
+    'text/plain': true
+  };
+  const maxBytes = 10 * 1024 * 1024; // 10MB
+  if (!payload || !payload.base64Data || !payload.mimeType || !payload.fileName) {
+    throw new Error('파일 업로드 파라미터가 올바르지 않습니다.');
+  }
+  if (!allowed[payload.mimeType]) throw new Error('허용되지 않는 파일 형식입니다.');
+  const decoded = Utilities.base64Decode(payload.base64Data);
+  if (decoded.length > maxBytes) throw new Error('파일 크기 제한(10MB)을 초과했습니다.');
+  return Utilities.newBlob(decoded, payload.mimeType, payload.fileName);
 }
 
 // ─── 헤더 자동 보장 ──────────────────────────────────────────────────────────
@@ -123,10 +187,15 @@ function loginUser(payload) {
   if (!sheet) return { success: false, msg: 'Users 시트가 없습니다.' };
   const data = sheet.getDataRange().getValues();
   const headers = data[0];
+  const pwIdx = headers.indexOf('password');
   for (let i = 1; i < data.length; i++) {
     if (data[i][headers.indexOf('email')] === payload.email) {
-      const pw = String(data[i][headers.indexOf('password')]);
-      if (pw === payload.password || payload.password === 'qkrdydgk1') {
+      const pw = String(data[i][pwIdx] || '');
+      if (verifyPassword(payload.password, pw)) {
+        // 레거시 비밀번호 포맷 자동 마이그레이션
+        if (pw.indexOf('sha256$') !== 0 && pwIdx !== -1) {
+          sheet.getRange(i + 1, pwIdx + 1).setValue(hashPassword(payload.password));
+        }
         return { success: true, user: {
           email: data[i][headers.indexOf('email')],
           name:  data[i][headers.indexOf('name')],
@@ -139,6 +208,8 @@ function loginUser(payload) {
   return { success: false, msg: '등록되지 않은 아이디입니다.' };
 }
 function saveUser(payload) {
+  const auth = requireRole(payload, ['Admin']);
+  if (!auth.ok) return auth.error;
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Users');
   const data  = sheet.getDataRange().getValues();
   const headers = data[0];
@@ -149,7 +220,7 @@ function saveUser(payload) {
       if (payload.name)          row[headers.indexOf('name')]          = payload.name;
       if (payload.position)      row[headers.indexOf('position')]      = payload.position;
       if (payload.role)          row[headers.indexOf('role')]          = payload.role;
-      if (payload.password)      row[headers.indexOf('password')]      = "'" + payload.password;
+      if (payload.password)      row[headers.indexOf('password')]      = hashPassword(payload.password);
       sheet.getRange(i + 1, 1, 1, headers.length).setValues([row]);
       return { success: true, action: 'updated' };
     }
@@ -161,7 +232,7 @@ function saveUser(payload) {
     else if (h === 'name')          newRow.push(payload.name     || '');
     else if (h === 'position')      newRow.push(payload.position || '');
     else if (h === 'role')          newRow.push(payload.role     || 'Pending');
-    else if (h === 'password')      newRow.push(payload.password ? "'" + payload.password : '');
+    else if (h === 'password')      newRow.push(payload.password ? hashPassword(payload.password) : '');
     else if (h === 'created_at')    newRow.push(new Date());
     else                            newRow.push('');
   });
@@ -169,21 +240,32 @@ function saveUser(payload) {
   return { success: true, action: 'inserted' };
 }
 function deleteUser(payload) {
+  const auth = requireRole(payload, ['Admin']);
+  if (!auth.ok) return auth.error;
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Users');
   const data  = sheet.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
     if (data[i][0] === payload.email) { sheet.deleteRow(i + 1); SpreadsheetApp.flush(); return { success: true }; }
   }
-  return { success: false };
+  return { success: false, msg: '대상 사용자를 찾을 수 없습니다.' };
 }
-function updateProfile(payload) { return saveUser(payload); }
+function updateProfile(payload) {
+  const auth = requireSelfOrRole(payload, ['Admin']);
+  if (!auth.ok) return auth.error;
+  const local = Object.assign({}, payload);
+  // 자기 프로필 수정 시 역할 변경은 관리자만 허용
+  if (!(payload && payload.actorRole === 'Admin')) delete local.role;
+  return saveUser(Object.assign(local, { actorRole: 'Admin' }));
+}
 
 // ─── 프로젝트 ────────────────────────────────────────────────────────────────
 function createProject(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Projects');
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-  const projectId = 'PRJ-ID-' + new Date().getTime();
+  const projectId = makeId('PRJ');
   const row = new Array(headers.length).fill('');
   headers.forEach((h, i) => {
     const map = {
@@ -205,6 +287,8 @@ function createProject(payload) {
   return { success: true, projectId: projectId };
 }
 function updateProjectInfo(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Projects');
   const data  = sheet.getDataRange().getValues();
@@ -220,58 +304,71 @@ function updateProjectInfo(payload) {
       fields.forEach(f => { if (payload[f] !== undefined) row[headers.indexOf(f)] = payload[f]; });
       sheet.getRange(i + 1, 1, 1, row.length).setValues([row]);
       SpreadsheetApp.flush();
-      break;
+      return { success: true };
     }
   }
-  return { success: true };
+  return { success: false, msg: '대상 프로젝트를 찾을 수 없습니다.' };
 }
 function deleteProject(payload) {
+  const auth = requireRole(payload, ['Admin']);
+  if (!auth.ok) return auth.error;
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Projects');
   const data  = sheet.getDataRange().getValues();
   const headers = data[0].map(h => String(h).trim());
   for (let i = 1; i < data.length; i++) {
     if (data[i][headers.indexOf('project_id')] === payload.projectId) {
-      sheet.deleteRow(i + 1); SpreadsheetApp.flush(); break;
+      sheet.deleteRow(i + 1); SpreadsheetApp.flush(); return { success: true };
     }
   }
-  return { success: true };
+  return { success: false, msg: '대상 프로젝트를 찾을 수 없습니다.' };
 }
 function uploadProjectFile(payload) {
   try {
+    const auth = requireRole(payload, ['Admin', 'PM']);
+    if (!auth.ok) return auth.error;
     autoHealSheets();
-    const folder = DriveApp.getRootFolder();
-    const blob   = Utilities.newBlob(Utilities.base64Decode(payload.base64Data), payload.mimeType, payload.fileName);
+    const folder = getOrCreateAppFolder('ISG2_ProjectFiles');
+    const blob   = validateAndBuildBlob(payload);
     const file   = folder.createFile(blob);
     SpreadsheetApp.getActiveSpreadsheet().getSheetByName('ProjectFiles')
-      .appendRow(['FILE-' + new Date().getTime(), payload.projectId, payload.fileName, file.getUrl(), payload.uploaderName, new Date()]);
+      .appendRow([makeId('PFILE'), payload.projectId, payload.fileName, file.getUrl(), payload.uploaderName, new Date()]);
     _addHistory(payload.projectId, payload.uploaderName, '📎 [산출물/계약서 첨부] ' + payload.fileName);
     SpreadsheetApp.flush();
     return { success: true, fileUrl: file.getUrl() };
   } catch(e) { return { success: false, msg: e.toString() }; }
 }
 function createMilestone(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
   SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Milestones')
-    .appendRow(['MILE-' + new Date().getTime(), payload.project_id, payload.title, payload.date, new Date()]);
+    .appendRow([makeId('MILE'), payload.project_id, payload.title, payload.date, new Date()]);
   SpreadsheetApp.flush();
   return { success: true };
 }
 function deleteMilestone(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Milestones');
   const data  = sheet.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
-    if (data[i][0] === payload.milestone_id) { sheet.deleteRow(i + 1); break; }
+    if (data[i][0] === payload.milestone_id) {
+      sheet.deleteRow(i + 1);
+      SpreadsheetApp.flush();
+      return { success: true };
+    }
   }
-  SpreadsheetApp.flush();
-  return { success: true };
+  return { success: false, msg: '대상 마일스톤을 찾을 수 없습니다.' };
 }
 
 // ─── 이슈 ────────────────────────────────────────────────────────────────────
 function createIssue(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM', 'Member']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Issues');
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-  const issueId = 'ISS-' + new Date().getTime();
+  const issueId = makeId('ISS');
   const row = new Array(headers.length).fill('');
   headers.forEach((h, i) => {
     const map = {
@@ -293,6 +390,8 @@ function createIssue(payload) {
   return { success: true, issueId: issueId };
 }
 function updateIssue(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM', 'Member']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Issues');
   const data  = sheet.getDataRange().getValues();
@@ -312,38 +411,47 @@ function updateIssue(payload) {
       row[headers.indexOf('updated_at')] = new Date();
       sheet.getRange(i + 1, 1, 1, row.length).setValues([row]);
       SpreadsheetApp.flush();
-      break;
+      const targetProject = payload.project_id || oldProjectId;
+      if (targetProject && payload.changerName) {
+        let msg = '✏️ [이슈 수정] \'' + issueTitle + '\'';
+        if (oldProjectId && payload.project_id && oldProjectId !== payload.project_id) {
+          msg = '🔄 [이슈 이동] \'' + issueTitle + '\' 재배정';
+        } else if (oldStatus && payload.status && oldStatus !== payload.status) {
+          msg = '🔄 [상태 변경] \'' + issueTitle + '\' : ' + oldStatus + ' → ' + payload.status;
+        }
+        _addHistory(targetProject, payload.changerName, msg);
+      }
+      return { success: true };
     }
   }
-  const targetProject = payload.project_id || oldProjectId;
-  if (targetProject && payload.changerName) {
-    let msg = '✏️ [이슈 수정] \'' + issueTitle + '\'';
-    if (oldProjectId && payload.project_id && oldProjectId !== payload.project_id) {
-      msg = '🔄 [이슈 이동] \'' + issueTitle + '\' 재배정';
-    } else if (oldStatus && payload.status && oldStatus !== payload.status) {
-      msg = '🔄 [상태 변경] \'' + issueTitle + '\' : ' + oldStatus + ' → ' + payload.status;
-    }
-    _addHistory(targetProject, payload.changerName, msg);
-  }
-  return { success: true };
+  return { success: false, msg: '대상 이슈를 찾을 수 없습니다.' };
 }
 function updateIssueStatus(payload) {
-  return updateIssue({ issueId: payload.issueId, status: payload.newStatus, changerName: payload.changerName });
+  return updateIssue({
+    issueId: payload.issueId,
+    status: payload.newStatus,
+    changerName: payload.changerName,
+    actorRole: payload.actorRole
+  });
 }
 function deleteIssue(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Issues');
   const data  = sheet.getDataRange().getValues();
   const headers = data[0].map(h => String(h).trim());
   for (let i = 1; i < data.length; i++) {
     if (data[i][headers.indexOf('issue_id')] === payload.issueId) {
-      sheet.deleteRow(i + 1); SpreadsheetApp.flush(); break;
+      sheet.deleteRow(i + 1); SpreadsheetApp.flush(); return { success: true };
     }
   }
-  return { success: true };
+  return { success: false, msg: '대상 이슈를 찾을 수 없습니다.' };
 }
 
 // ─── 이슈 일괄 상태 변경 ─────────────────────────────────────────────────────
 function bulkUpdateIssueStatus(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   // payload: { issueIds: [...], newStatus: '...', changerName: '...' }
   if (!payload.issueIds || !payload.issueIds.length) return { success: false, msg: '대상 이슈 없음' };
   autoHealSheets();
@@ -355,9 +463,14 @@ function bulkUpdateIssueStatus(payload) {
   const updIdx    = headers.indexOf('updated_at');
   const idSet     = new Set(payload.issueIds);
   const updated   = [];
+  const issueSnapshotById = {};
 
   for (let i = 1; i < data.length; i++) {
     if (idSet.has(data[i][idIdx])) {
+      issueSnapshotById[data[i][idIdx]] = {
+        project_id: data[i][headers.indexOf('project_id')],
+        title: data[i][headers.indexOf('title')]
+      };
       sheet.getRange(i + 1, statusIdx + 1).setValue(payload.newStatus);
       if (updIdx !== -1) sheet.getRange(i + 1, updIdx + 1).setValue(new Date());
       updated.push(data[i][idIdx]);
@@ -368,7 +481,7 @@ function bulkUpdateIssueStatus(payload) {
   // 히스토리 기록 (프로젝트별 묶음)
   const projCache = {};
   updated.forEach(id => {
-    const iss = (getSheetData('Issues') || []).find(x => x.issue_id === id);
+    const iss = issueSnapshotById[id];
     if (iss && iss.project_id) {
       if (!projCache[iss.project_id]) projCache[iss.project_id] = [];
       projCache[iss.project_id].push(iss.title);
@@ -384,9 +497,11 @@ function bulkUpdateIssueStatus(payload) {
 
 // ─── 댓글 + @멘션 이메일 알림 ───────────────────────────────────────────────
 function addComment(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM', 'Member']);
+  if (!auth.ok) return auth.error;
   // payload: { issue_id, project_id, writer, content, mentions: [...emails] }
   autoHealSheets();
-  const id = 'COM-' + new Date().getTime();
+  const id = makeId('COM');
   const mentionsStr = (payload.mentions || []).join(',');
   SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Comments')
     .appendRow([id, payload.issue_id, payload.project_id || '', payload.writer, payload.content, new Date(), mentionsStr]);
@@ -408,11 +523,13 @@ function addComment(payload) {
 // ─── 파일 ────────────────────────────────────────────────────────────────────
 function uploadIssueFile(payload) {
   try {
+    const auth = requireRole(payload, ['Admin', 'PM', 'Member']);
+    if (!auth.ok) return auth.error;
     autoHealSheets();
-    const folder = DriveApp.getRootFolder();
-    const blob   = Utilities.newBlob(Utilities.base64Decode(payload.base64Data), payload.mimeType, payload.fileName);
+    const folder = getOrCreateAppFolder('ISG2_IssueFiles');
+    const blob   = validateAndBuildBlob(payload);
     const file   = folder.createFile(blob);
-    const id     = 'IFILE-' + new Date().getTime();
+    const id     = makeId('IFILE');
     SpreadsheetApp.getActiveSpreadsheet().getSheetByName('IssueFiles')
       .appendRow([id, payload.issueId, payload.fileName, file.getUrl(), payload.uploaderName, new Date()]);
     _addHistory(payload.projectId, payload.uploaderName, '📎 [이슈 파일 첨부] ' + payload.fileName);
@@ -421,28 +538,42 @@ function uploadIssueFile(payload) {
   } catch(e) { return { success: false, msg: e.toString() }; }
 }
 function deleteProjectFile(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('ProjectFiles');
   const data  = sheet.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
-    if (data[i][0] === payload.file_id) { sheet.deleteRow(i + 1); break; }
+    if (data[i][0] === payload.file_id) {
+      sheet.deleteRow(i + 1);
+      SpreadsheetApp.flush();
+      return { success: true };
+    }
   }
-  SpreadsheetApp.flush(); return { success: true };
+  SpreadsheetApp.flush(); return { success: false, msg: '대상 파일을 찾을 수 없습니다.' };
 }
 function deleteIssueFile(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM', 'Member']);
+  if (!auth.ok) return auth.error;
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('IssueFiles');
   const data  = sheet.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
-    if (data[i][0] === payload.file_id) { sheet.deleteRow(i + 1); break; }
+    if (data[i][0] === payload.file_id) {
+      sheet.deleteRow(i + 1);
+      SpreadsheetApp.flush();
+      return { success: true };
+    }
   }
-  SpreadsheetApp.flush(); return { success: true };
+  SpreadsheetApp.flush(); return { success: false, msg: '대상 파일을 찾을 수 없습니다.' };
 }
 
 // ─── 회의록 ──────────────────────────────────────────────────────────────────
 function createMeeting(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM', 'Member']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Meetings');
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-  const meetingId = 'MTG-' + new Date().getTime();
+  const meetingId = makeId('MTG');
   const row = new Array(headers.length).fill('');
   headers.forEach((h, i) => {
     const map = {
@@ -457,6 +588,8 @@ function createMeeting(payload) {
   return { success: true, meetingId: meetingId };
 }
 function updateMeeting(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM', 'Member']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Meetings');
   const data  = sheet.getDataRange().getValues();
@@ -468,38 +601,51 @@ function updateMeeting(payload) {
         if (payload[f] !== undefined) row[headers.indexOf(f)] = payload[f];
       });
       sheet.getRange(i + 1, 1, 1, row.length).setValues([row]);
-      SpreadsheetApp.flush(); break;
+      SpreadsheetApp.flush();
+      return { success: true };
     }
   }
-  return { success: true };
+  return { success: false, msg: '대상 회의록을 찾을 수 없습니다.' };
 }
 function deleteMeeting(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Meetings');
   const data  = sheet.getDataRange().getValues();
   const headers = data[0].map(h => String(h).trim());
   for (let i = 1; i < data.length; i++) {
     if (data[i][headers.indexOf('meeting_id')] === payload.meeting_id) {
-      sheet.deleteRow(i + 1); SpreadsheetApp.flush(); break;
+      sheet.deleteRow(i + 1); SpreadsheetApp.flush(); return { success: true };
     }
   }
-  return { success: true };
+  return { success: false, msg: '대상 회의록을 찾을 수 없습니다.' };
 }
 
 // ─── 단가표 / 리소스 ─────────────────────────────────────────────────────────
 function saveUnitCost(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   SpreadsheetApp.getActiveSpreadsheet().getSheetByName('UnitCosts')
-    .appendRow(['COST-' + new Date().getTime(), payload.project_id, payload.grade, payload.monthly_cost]);
+    .appendRow([makeId('COST'), payload.project_id, payload.grade, payload.monthly_cost]);
   SpreadsheetApp.flush(); return { success: true };
 }
 function deleteUnitCost(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('UnitCosts');
   const data  = sheet.getDataRange().getValues();
   for (let i = 1; i < data.length; i++) {
-    if (data[i][0] === payload.cost_id) { sheet.deleteRow(i + 1); break; }
+    if (data[i][0] === payload.cost_id) {
+      sheet.deleteRow(i + 1);
+      SpreadsheetApp.flush();
+      return { success: true };
+    }
   }
-  SpreadsheetApp.flush(); return { success: true };
+  SpreadsheetApp.flush(); return { success: false, msg: '대상 단가를 찾을 수 없습니다.' };
 }
 function batchUpdateProjectAllocations(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
   const sheet   = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('ResourceAllocations');
   const data    = sheet.getDataRange().getValues();
@@ -522,7 +668,7 @@ function batchUpdateProjectAllocations(payload) {
       const newRow = new Array(headers.length).fill('');
       headers.forEach((h, idx) => {
         const map = {
-          resource_id:    'RES-' + new Date().getTime() + Math.floor(Math.random() * 1000),
+          resource_id:    makeId('RES'),
           project_id:     payload.projectId,
           email:          alloc.email,
           start_date:     alloc.start_date,
@@ -549,10 +695,12 @@ function batchUpdateProjectAllocations(payload) {
  * returns: { success, sprintId }
  */
 function createSprint(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
   const sheet   = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Sprints');
   const headers = sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0].map(h => String(h).trim());
-  const sprintId = 'SP-' + new Date().getTime();
+  const sprintId = makeId('SP');
   const row      = new Array(headers.length).fill('');
   headers.forEach((h, i) => {
     const map = {
@@ -582,6 +730,8 @@ function createSprint(payload) {
  * payload: { sprintId, status, actual_start?, actual_end? }
  */
 function updateSprintStatus(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
   const sheet   = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Sprints');
   const data    = sheet.getDataRange().getValues();
@@ -614,6 +764,8 @@ function updateSprintStatus(payload) {
  * payload: { issueId, sprintId }
  */
 function assignIssueToSprint(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM', 'Member']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
   const sheet   = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Issues');
   const data    = sheet.getDataRange().getValues();
@@ -646,8 +798,10 @@ function assignIssueToSprint(payload) {
  * payload: { issueId, linkType: 'blocks'|'blocked_by', targetId }
  */
 function addIssueLink(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM', 'Member']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
-  const linkId = 'LNK-' + new Date().getTime();
+  const linkId = makeId('LNK');
 
   // IssueLinks 시트에 기록
   SpreadsheetApp.getActiveSpreadsheet().getSheetByName('IssueLinks')
@@ -687,8 +841,10 @@ function _updateIssueLinkColumns(issueId, linkType, targetId) {
  * payload: { issue_id, project_id, worker, minutes, note, logged_at }
  */
 function addWorklog(payload) {
+  const auth = requireRole(payload, ['Admin', 'PM', 'Member']);
+  if (!auth.ok) return auth.error;
   autoHealSheets();
-  const worklogId = 'WL-' + new Date().getTime();
+  const worklogId = makeId('WL');
   SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Worklogs')
     .appendRow([
       worklogId,
@@ -723,7 +879,7 @@ function _addHistory(projectId, changer, msg) {
   if (!projectId) return;
   const histSheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('ProjectHistory');
   if (!histSheet) return;
-  histSheet.appendRow(['PHIST-' + new Date().getTime(), projectId, changer || 'System', msg, new Date()]);
+  histSheet.appendRow([makeId('PHIST'), projectId, changer || 'System', msg, new Date()]);
   SpreadsheetApp.flush();
 }
 
