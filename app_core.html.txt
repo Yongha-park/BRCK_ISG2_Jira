@@ -1,0 +1,459 @@
+<script>
+  // ============================================================================
+  // CORE EXTRA — 다크모드, 대시보드 위젯 커스텀, 알림 벨
+  // ============================================================================
+
+  // ─────────────────────────────────────────────
+  // 다크모드
+  // ─────────────────────────────────────────────
+  var _darkMode = false;
+
+  function initDarkMode() {
+    var saved = localStorage.getItem('isg2_dark_mode');
+    _darkMode = saved === 'true';
+    applyDarkMode();
+  }
+
+  function toggleDarkMode() {
+    _darkMode = !_darkMode;
+    localStorage.setItem('isg2_dark_mode', _darkMode);
+    applyDarkMode();
+    showToast(_darkMode ? '🌙 다크 모드 활성화' : '☀️ 라이트 모드 활성화', 'secondary');
+  }
+
+  function applyDarkMode() {
+    var btn = document.getElementById('dark-mode-toggle');
+    if (_darkMode) {
+      document.documentElement.setAttribute('data-bs-theme', 'dark');
+      document.body.style.background = '#1a1a2e';
+      if (btn) { btn.innerText = '☀️'; btn.title = '라이트 모드'; }
+    } else {
+      document.documentElement.removeAttribute('data-bs-theme');
+      document.body.style.background = '';
+      if (btn) { btn.innerText = '🌙'; btn.title = '다크 모드'; }
+    }
+  }
+
+  // ─────────────────────────────────────────────
+  // 대시보드 위젯 커스터마이즈
+  // ─────────────────────────────────────────────
+  var DEFAULT_WIDGETS = [
+    { id: 'resource',   label: '🔥 리소스 (M/M)',      enabled: true  },
+    { id: 'issuechart', label: '📈 이슈 현황 차트',    enabled: true  },
+    { id: 'myissues',   label: '🎯 마감 임박 이슈',    enabled: true  },
+    { id: 'activity',   label: '🔔 최근 활동',         enabled: true  },
+    { id: 'duetoday',   label: '📅 오늘/내일 마감',    enabled: true  },
+    { id: 'blocked',    label: '🔒 Blocked 이슈',      enabled: true  }
+  ];
+
+  function getWidgetPrefs() {
+    if (!mySession) return DEFAULT_WIDGETS;
+    var key = 'isg2_widgets_' + mySession.email;
+    try {
+      var saved = JSON.parse(localStorage.getItem(key) || 'null');
+      if (saved && Array.isArray(saved)) return saved;
+    } catch(e) {}
+    return DEFAULT_WIDGETS.map(function(w){ return Object.assign({}, w); });
+  }
+
+  function saveWidgetPrefs(prefs) {
+    if (!mySession) return;
+    var key = 'isg2_widgets_' + mySession.email;
+    localStorage.setItem(key, JSON.stringify(prefs));
+  }
+
+  function showWidgetCustomizer() {
+    var prefs = getWidgetPrefs();
+    var rows = prefs.map(function(w) {
+      var chk = w.enabled ? 'checked' : '';
+      return '<div class="d-flex align-items-center justify-content-between py-2 border-bottom">'
+        +   '<span class="fw-bold">' + w.label + '</span>'
+        +   '<div class="form-check form-switch mb-0">'
+        +     '<input class="form-check-input widget-toggle" type="checkbox" data-widget-id="' + w.id + '" ' + chk + '>'
+        +   '</div>'
+        + '</div>';
+    }).join('');
+
+    var old = document.getElementById('widget-customizer-modal');
+    if (old) old.remove();
+
+    var modal = document.createElement('div');
+    modal.id = 'widget-customizer-modal';
+    modal.innerHTML = '<div class="modal-backdrop fade show" style="z-index:1040;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);"></div>'
+      + '<div style="position:fixed;top:0;left:0;width:100%;height:100%;z-index:1045;display:flex;align-items:center;justify-content:center;">'
+      +   '<div class="modal-content shadow-lg" style="max-width:400px;width:100%;border-radius:12px;overflow:hidden;">'
+      +     '<div class="modal-header bg-dark text-white py-3">'
+      +       '<h5 class="modal-title fw-bold mb-0">⚙️ 대시보드 위젯 설정</h5>'
+      +       '<button type="button" class="btn-close btn-close-white" id="widget-modal-close"></button>'
+      +     '</div>'
+      +     '<div class="modal-body p-4">'
+      +       '<p class="text-muted small mb-3">표시할 위젯을 선택하세요.</p>'
+      +       rows
+      +     '</div>'
+      +     '<div class="modal-footer">'
+      +       '<button class="btn btn-secondary" id="widget-modal-cancel">취소</button>'
+      +       '<button class="btn btn-primary fw-bold" id="widget-modal-save">저장</button>'
+      +     '</div>'
+      +   '</div>'
+      + '</div>';
+    document.body.appendChild(modal);
+
+    document.getElementById('widget-modal-close').addEventListener('click', function(){ modal.remove(); });
+    document.getElementById('widget-modal-cancel').addEventListener('click', function(){ modal.remove(); });
+    document.getElementById('widget-modal-save').addEventListener('click', function() {
+      var updated = prefs.map(function(w) {
+        var cb = modal.querySelector('.widget-toggle[data-widget-id="' + w.id + '"]');
+        return Object.assign({}, w, { enabled: cb ? cb.checked : w.enabled });
+      });
+      saveWidgetPrefs(updated);
+      modal.remove();
+      renderDashboardCustom(document.getElementById('app-root'));
+      showToast('✅ 위젯 설정이 저장되었습니다.', 'success');
+    });
+  }
+
+  // ─────────────────────────────────────────────
+  // 커스텀 대시보드 렌더러 (위젯 ON/OFF 적용)
+  // ─────────────────────────────────────────────
+  function renderDashboardCustom(root) {
+    var prefs = getWidgetPrefs();
+    function isOn(id) {
+      var w = prefs.find(function(x){ return x.id === id; });
+      return w ? w.enabled : true;
+    }
+
+    var myName    = (mySession.name || '').toLowerCase();
+    var isManager = ['Admin','PM','팀장','그룹장'].indexOf(mySession.role) !== -1;
+    var limit     = isManager ? 50 : 30;
+
+    // ── 마감 임박 이슈 ──
+    var myIssues = myName
+      ? (globalData.issues||[]).filter(function(i){ return (i.assignees||'').toLowerCase().includes(myName) || (i.reporter||'').toLowerCase().includes(myName); })
+      : [];
+    var activeIssues = myIssues.filter(function(i){ return i.status !== 'Closed' && i.status !== 'Done'; })
+      .sort(function(a,b){ return new Date(a.due_date||'2099-01-01') - new Date(b.due_date||'2099-01-01'); });
+    var myIssueRows = activeIssues.slice(0,15).map(function(i) {
+      var p = (globalData.projects||[]).find(function(prj){ return prj.project_id === i.project_id; });
+      return '<tr class="cursor-pointer issue-row-dash" data-issue-id="' + i.issue_id + '">'
+        + '<td><small class="text-muted">[' + (p ? p.project_name : '미지정') + ']</small><br>'
+        +   '<strong><span class="text-primary me-1">' + (i.ref_number||'') + '</span>' + i.title + '</strong></td>'
+        + '<td><span class="badge bg-' + getIssueBadgeClass(i.status).split(' ')[0] + ' text-white">' + i.status + '</span></td>'
+        + '<td>' + getDdayBadge(i.due_date, i.status) + '</td>'
+        + '</tr>';
+    }).join('');
+
+    // ── 오늘/내일 마감 ──
+    var todayStr   = new Date().toISOString().split('T')[0];
+    var tomorrowTs = new Date(Date.now() + 86400000).toISOString().split('T')[0];
+    var dueSoonIssues = (globalData.issues||[]).filter(function(i) {
+      return i.status !== 'Done' && i.status !== 'Closed' && i.due_date && i.due_date <= tomorrowTs;
+    });
+    var dueSoonRows = dueSoonIssues.map(function(i) {
+      return '<tr class="cursor-pointer issue-row-dash" data-issue-id="' + i.issue_id + '">'
+        + '<td><span class="text-primary fw-bold">' + (i.ref_number||'') + '</span> ' + i.title + '</td>'
+        + '<td>' + getDdayBadge(i.due_date, i.status) + '</td>'
+        + '</tr>';
+    }).join('');
+
+    // ── Blocked 이슈 ──
+    var blockedIssues = (globalData.issues||[]).filter(function(i){ return i.status === 'Blocked'; });
+    var blockedRows = blockedIssues.map(function(i) {
+      var p = (globalData.projects||[]).find(function(prj){ return prj.project_id === i.project_id; });
+      return '<tr class="cursor-pointer issue-row-dash" data-issue-id="' + i.issue_id + '">'
+        + '<td><small class="text-muted">[' + (p ? p.project_name : '미지정') + ']</small><br>'
+        +   '<strong>' + i.title + '</strong></td>'
+        + '<td>' + getDdayBadge(i.due_date, i.status) + '</td>'
+        + '</tr>';
+    }).join('');
+
+    // ── 리소스 위젯 ──
+    var today       = new Date();
+    var myActiveP   = (globalData.projects||[]).filter(function(p) {
+      var s = String(p.status||'').trim().toLowerCase();
+      return s === 'active' && myName && ((p.owner||'').toLowerCase().includes(myName) || (p.assignees||'').toLowerCase().includes(myName));
+    });
+    var explAllocs  = (globalData.resources||[]).filter(function(r){
+      return r.email === mySession.email && new Date(r.end_date) >= today && new Date(r.start_date) <= today;
+    });
+    var totalPct    = 0;
+    var allocRows   = '';
+    var handledIds  = new Set();
+    myActiveP.forEach(function(p) {
+      var ex = explAllocs.find(function(r){ return r.project_id === p.project_id; });
+      handledIds.add(p.project_id);
+      var pct = ex ? Number(ex.allocation_pct) : 0;
+      if (ex) totalPct += pct;
+      var isTBD = !ex;
+      allocRows += '<div class="d-flex justify-content-between align-items-center small mb-2 text-dark cursor-pointer project-dash-link p-1 rounded" data-project-id="' + p.project_id + '">'
+        + '<span>📁 ' + p.project_name + '</span>'
+        + (isTBD ? '<span class="badge bg-light text-secondary border">미정</span>' : '<span class="fw-bold">' + pct + '%</span>')
+        + '</div>';
+    });
+    explAllocs.forEach(function(r) {
+      if (!handledIds.has(r.project_id)) {
+        var p = (globalData.projects||[]).find(function(prj){ return prj.project_id === r.project_id; });
+        totalPct += Number(r.allocation_pct);
+        allocRows += '<div class="d-flex justify-content-between align-items-center small mb-2 text-dark cursor-pointer project-dash-link p-1 rounded" data-project-id="' + r.project_id + '">'
+          + '<span>📁 ' + (p ? p.project_name : '알수없음') + '</span>'
+          + '<span class="fw-bold">' + r.allocation_pct + '%</span>'
+          + '</div>';
+      }
+    });
+    var allocBarClass = totalPct > 100 ? 'bg-danger progress-bar-striped progress-bar-animated' : totalPct === 100 ? 'bg-success' : 'bg-primary';
+
+    // ── 차트 데이터 ──
+    var allActiveIssues = (globalData.issues||[]).filter(function(i) {
+      var p = (globalData.projects||[]).find(function(prj){ return prj.project_id === i.project_id; });
+      var s = p ? String(p.status||'').trim().toLowerCase() : 'unknown';
+      return ['active','hold','unknown'].indexOf(s) !== -1;
+    });
+    var cTodo=0, cInProg=0, cBlocked=0, cDone=0;
+    allActiveIssues.forEach(function(i) {
+      if      (i.status === 'To Do')       cTodo++;
+      else if (i.status === 'In Progress') cInProg++;
+      else if (i.status === 'Blocked')     cBlocked++;
+      else if (i.status === 'Done')        cDone++;
+    });
+    var totalChart = cTodo + cInProg + cBlocked + cDone;
+    var chartData  = totalChart === 0 ? [1] : [cTodo, cInProg, cBlocked, cDone];
+    var chartBg    = totalChart === 0 ? ['#e9ecef'] : ['#6c757d','#0d6efd','#dc3545','#198754'];
+    var chartLabels = totalChart === 0 ? ['이슈 없음'] : ['To Do','In Progress','Blocked','Done'];
+
+    // ── 활동 ──
+    var myProjectIds = new Set(myIssues.map(function(i){ return i.project_id; }));
+    var relevantHistory = mySession.role === 'Admin'
+      ? (globalData.projectHistory||[])
+      : (globalData.projectHistory||[]).filter(function(h) {
+          var p = (globalData.projects||[]).find(function(prj){ return prj.project_id === h.project_id; });
+          if (!p) return false;
+          return myName && ((p.owner||'').toLowerCase().includes(myName) || (p.approver||'').toLowerCase().includes(myName) || (p.assignees||'').toLowerCase().includes(myName) || myProjectIds.has(p.project_id));
+        });
+    var readList = JSON.parse(localStorage.getItem('isg2_read_hist_' + mySession.email) || '[]');
+    var unreadActivities = relevantHistory.filter(function(h){ return !readList.includes(h.history_id); })
+      .sort(function(a,b){ return new Date(b.changed_at) - new Date(a.changed_at); }).slice(0, limit);
+    var actHtml = unreadActivities.map(function(h) {
+      var p = (globalData.projects||[]).find(function(prj){ return prj.project_id === h.project_id; });
+      return '<div class="border-bottom py-2 px-2 cursor-pointer bg-light activity-item" data-hist-id="' + h.history_id + '" data-proj-id="' + h.project_id + '">'
+        +   '<div class="d-flex justify-content-between mb-1"><small class="text-primary fw-bold">[' + (p ? p.project_name : '프로젝트') + ']</small><small class="text-muted">' + formatDateLocale(h.changed_at) + '</small></div>'
+        +   '<div class="small fw-bold text-dark"><strong>' + formatPos(h.changer_name) + '</strong>: ' + h.change_msg + ' <span class="text-danger ms-1" style="font-size:0.6rem;">●</span></div>'
+        + '</div>';
+    }).join('');
+
+    // ── HTML 조립 ──
+    var html = '<div class="d-flex justify-content-between align-items-center mb-4">'
+      + '<h2 class="mb-0">📊 나의 작업 대시보드</h2>'
+      + '<div class="d-flex gap-2">'
+      +   '<button class="btn btn-sm btn-outline-secondary" onclick="showWidgetCustomizer()">⚙️ 위젯 설정</button>'
+      + '</div>'
+      + '</div>'
+      + '<div class="row mb-4">';
+
+    // 리소스 위젯
+    if (isOn('resource')) {
+      html += '<div class="col-lg-4 mb-3"><div class="card shadow-sm h-100 border-' + (totalPct > 100 ? 'danger' : 'primary') + '">'
+        + '<div class="card-body"><h6 class="fw-bold text-muted mb-3">🔥 나의 리소스 (M/M)</h6>'
+        + '<div class="d-flex align-items-end mb-2"><h2 class="fw-bold text-' + (totalPct > 100 ? 'danger' : 'primary') + ' mb-0 lh-1 me-2">' + totalPct + '%</h2></div>'
+        + '<div class="progress mb-3" style="height:12px;"><div class="progress-bar ' + allocBarClass + '" style="width:' + Math.min(totalPct,100) + '%"></div></div>'
+        + '<div class="bg-light p-2 rounded border overflow-auto" style="max-height:200px;">' + (allocRows || '<span class="text-muted small">배정된 프로젝트 없음</span>') + '</div>'
+        + '</div></div></div>';
+    }
+
+    // 차트 위젯
+    if (isOn('issuechart')) {
+      html += '<div class="col-lg-4 mb-3"><div class="card shadow-sm h-100 border-0">'
+        + '<div class="card-body d-flex flex-column align-items-center justify-content-center">'
+        + '<h6 class="fw-bold text-dark w-100 mb-3">📈 진행중 이슈 현황</h6>'
+        + '<div style="position:relative;width:100%;height:180px;"><canvas id="dashboardIssueChart"></canvas></div>'
+        + '</div></div></div>';
+    }
+
+    // 마감 임박 위젯
+    if (isOn('myissues')) {
+      html += '<div class="col-lg-4 mb-3"><div class="card shadow-sm border-danger h-100">'
+        + '<div class="card-header bg-danger text-white fw-bold py-2">🎯 마감 임박 이슈</div>'
+        + '<div class="card-body p-0 overflow-auto" style="max-height:230px;">'
+        + '<table class="table table-hover mb-0 align-middle"><tbody>' + (myIssueRows || '<tr><td colspan="3" class="text-center py-4">미완료 이슈가 없습니다 🎉</td></tr>') + '</tbody></table>'
+        + '</div></div></div>';
+    }
+
+    html += '</div><div class="row mb-4">';
+
+    // 오늘/내일 마감
+    if (isOn('duetoday')) {
+      html += '<div class="col-md-4 mb-3"><div class="card shadow-sm border-warning h-100">'
+        + '<div class="card-header bg-warning text-dark fw-bold py-2">📅 오늘/내일 마감 이슈</div>'
+        + '<div class="card-body p-0 overflow-auto" style="max-height:200px;">'
+        + '<table class="table table-hover mb-0 align-middle"><tbody>' + (dueSoonRows || '<tr><td colspan="2" class="text-center py-4">없음 ✨</td></tr>') + '</tbody></table>'
+        + '</div></div></div>';
+    }
+
+    // Blocked 이슈
+    if (isOn('blocked')) {
+      html += '<div class="col-md-4 mb-3"><div class="card shadow-sm border-danger h-100">'
+        + '<div class="card-header bg-danger bg-opacity-75 text-white fw-bold py-2">🔒 Blocked 이슈 <span class="badge bg-white text-danger ms-1">' + blockedIssues.length + '</span></div>'
+        + '<div class="card-body p-0 overflow-auto" style="max-height:200px;">'
+        + '<table class="table table-hover mb-0 align-middle"><tbody>' + (blockedRows || '<tr><td colspan="2" class="text-center py-4">Blocked 이슈 없음 ✅</td></tr>') + '</tbody></table>'
+        + '</div></div></div>';
+    }
+
+    html += '</div>';
+
+    // 활동 피드
+    if (isOn('activity')) {
+      html += '<div class="card shadow-sm border-0 bg-white border">'
+        + '<div class="card-header bg-white fw-bold border-bottom pb-2 d-flex justify-content-between align-items-center">'
+        +   '<span>🔔 최근 활동 (' + limit + '건)</span>'
+        +   '<button class="btn btn-sm btn-light text-secondary border shadow-sm" id="mark-all-read-btn">✔ 모두 읽음</button>'
+        + '</div>'
+        + '<div class="card-body p-0" style="max-height:500px;overflow-y:auto;">'
+        + (actHtml || '<p class="text-muted text-center my-4">새 활동 알림이 없습니다 ✨</p>')
+        + '</div></div>';
+    }
+
+    root.innerHTML = html;
+
+    // ── 이벤트 ──
+    root.querySelectorAll('.issue-row-dash').forEach(function(tr) {
+      tr.addEventListener('click', function(){
+        if (typeof viewIssueDetail === 'function') viewIssueDetail(tr.dataset.issueId);
+      });
+    });
+    root.querySelectorAll('.project-dash-link').forEach(function(el) {
+      el.addEventListener('click', function(){
+        if (typeof viewProjectDetail === 'function') viewProjectDetail(el.dataset.projectId);
+      });
+    });
+    root.querySelectorAll('.activity-item').forEach(function(el) {
+      el.addEventListener('click', function(){
+        markAsReadAndGo(el.dataset.histId, el.dataset.projId);
+      });
+    });
+    var markAllBtn = document.getElementById('mark-all-read-btn');
+    if (markAllBtn) markAllBtn.addEventListener('click', markAllAsRead);
+
+    // 차트
+    setTimeout(function() {
+      var ctx = document.getElementById('dashboardIssueChart');
+      if (ctx && window.Chart) {
+        if (window.myIssueDoughnut) window.myIssueDoughnut.destroy();
+        window.myIssueDoughnut = new Chart(ctx, {
+          type: 'doughnut',
+          data: { labels: chartLabels, datasets: [{ data: chartData, backgroundColor: chartBg, borderWidth:0 }] },
+          options: { responsive:true, maintainAspectRatio:false, plugins:{ legend:{ position:'right', labels:{ boxWidth:12, font:{size:11} } }, tooltip:{ enabled: totalChart > 0 } }, cutout:'70%' }
+        });
+      }
+    }, 100);
+  }
+
+  // ─────────────────────────────────────────────
+  // 알림 벨 (D-3 이슈 배지)
+  // ─────────────────────────────────────────────
+  function updateNotificationBell() {
+    var bell = document.getElementById('notif-bell');
+    if (!bell || !mySession) return;
+    var myName = (mySession.name||'').toLowerCase();
+    var today  = new Date();
+    var d3     = new Date(today.getTime() + 3 * 86400000).toISOString().split('T')[0];
+    var urgentIssues = (globalData.issues||[]).filter(function(i) {
+      if (i.status === 'Done' || i.status === 'Closed') return false;
+      if (!i.due_date || i.due_date > d3) return false;
+      return (i.assignees||'').toLowerCase().includes(myName) || (i.reporter||'').toLowerCase().includes(myName);
+    });
+    var blockedCount = (globalData.issues||[]).filter(function(i){
+      return i.status === 'Blocked' && ((i.assignees||'').toLowerCase().includes(myName) || (i.reporter||'').toLowerCase().includes(myName));
+    }).length;
+    var total = urgentIssues.length + blockedCount;
+
+    if (total > 0) {
+      bell.innerHTML = '🔔 <span class="badge bg-danger rounded-pill" style="font-size:0.65rem;position:absolute;top:2px;right:2px;">' + total + '</span>';
+      bell.style.position = 'relative';
+    } else {
+      bell.innerHTML = '🔔';
+    }
+  }
+
+  function showNotificationPanel() {
+    var myName = (mySession.name||'').toLowerCase();
+    var today  = new Date();
+    var d3     = new Date(today.getTime() + 3 * 86400000).toISOString().split('T')[0];
+
+    var urgentIssues = (globalData.issues||[]).filter(function(i) {
+      if (i.status === 'Done' || i.status === 'Closed') return false;
+      if (!i.due_date || i.due_date > d3) return false;
+      return (i.assignees||'').toLowerCase().includes(myName) || (i.reporter||'').toLowerCase().includes(myName);
+    }).sort(function(a,b){ return new Date(a.due_date) - new Date(b.due_date); });
+
+    var blockedIssues = (globalData.issues||[]).filter(function(i) {
+      return i.status === 'Blocked'
+        && ((i.assignees||'').toLowerCase().includes(myName) || (i.reporter||'').toLowerCase().includes(myName));
+    });
+
+    if (urgentIssues.length === 0 && blockedIssues.length === 0) {
+      showToast('✨ 긴급 알림이 없습니다.', 'success'); return;
+    }
+
+    var old = document.getElementById('notif-panel-modal');
+    if (old) { old.remove(); return; }
+
+    var rows = urgentIssues.map(function(i) {
+      return '<div class="d-flex justify-content-between align-items-center py-2 border-bottom cursor-pointer notif-issue-row" data-issue-id="' + i.issue_id + '">'
+        +   '<div><span class="text-primary fw-bold small">' + (i.ref_number||'') + '</span> ' + i.title + '</div>'
+        +   '<div>' + getDdayBadge(i.due_date, i.status) + '</div>'
+        + '</div>';
+    }).join('');
+    var bRows = blockedIssues.map(function(i) {
+      return '<div class="d-flex justify-content-between align-items-center py-2 border-bottom cursor-pointer notif-issue-row" data-issue-id="' + i.issue_id + '">'
+        +   '<div><span class="text-primary fw-bold small">' + (i.ref_number||'') + '</span> ' + i.title + '</div>'
+        +   '<span class="badge bg-danger">Blocked</span>'
+        + '</div>';
+    }).join('');
+
+    var modal = document.createElement('div');
+    modal.id = 'notif-panel-modal';
+    modal.style.cssText = 'position:fixed;top:60px;right:20px;z-index:9000;width:360px;';
+    modal.innerHTML = '<div class="card shadow-lg border-0">'
+      + '<div class="card-header bg-dark text-white fw-bold d-flex justify-content-between">'
+      +   '<span>🔔 알림 (' + (urgentIssues.length + blockedIssues.length) + ')</span>'
+      +   '<button class="btn-close btn-close-white btn-sm" id="notif-panel-close"></button>'
+      + '</div>'
+      + '<div class="card-body p-3" style="max-height:400px;overflow-y:auto;">'
+      + (urgentIssues.length > 0 ? '<h6 class="fw-bold text-danger mb-2">⚠️ D-3 이내 마감</h6>' + rows : '')
+      + (blockedIssues.length > 0 ? '<h6 class="fw-bold text-danger mb-2 mt-3">🔒 내 Blocked 이슈</h6>' + bRows : '')
+      + '</div>'
+      + '</div>';
+    document.body.appendChild(modal);
+
+    document.getElementById('notif-panel-close').addEventListener('click', function(){ modal.remove(); });
+    modal.querySelectorAll('.notif-issue-row').forEach(function(el) {
+      el.addEventListener('click', function(){
+        modal.remove();
+        if (typeof viewIssueDetail === 'function') viewIssueDetail(el.dataset.issueId);
+      });
+    });
+    document.addEventListener('click', function closeOnOut(e) {
+      if (!modal.contains(e.target) && e.target.id !== 'notif-bell') {
+        modal.remove();
+        document.removeEventListener('click', closeOnOut);
+      }
+    }, true);
+  }
+
+  // ─────────────────────────────────────────────
+  // 초기화 후크 (initDashboard 완료 후 자동 호출)
+  // ─────────────────────────────────────────────
+  var _origInitDashboard = null;
+  document.addEventListener('DOMContentLoaded', function() {
+    initDarkMode();
+  });
+
+  // renderDashboard 오버라이드
+  var _dashboardOverrideApplied = false;
+  function applyDashboardOverride() {
+    if (_dashboardOverrideApplied) return;
+    _dashboardOverrideApplied = true;
+    // 기존 renderDashboard를 커스텀 버전으로 교체
+    if (typeof renderDashboardCustom === 'function') {
+      window.renderDashboard = renderDashboardCustom;
+    }
+  }
+</script>

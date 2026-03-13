@@ -1,0 +1,140 @@
+<script>
+  // ============================================================================
+  // [분할 완료] 회의록 전용 모듈 (🚀 신규 프로젝트 미팅 항목 최하단 배치)
+  // ============================================================================
+  function renderMeetings(root) { 
+    const tableRows = globalData.meetings.sort((a,b) => new Date(b.meeting_date) - new Date(a.meeting_date)).map(m => { 
+      const p = globalData.projects.find(prj => prj.project_id === m.project_id); 
+      const pName = m.project_id === 'NEW_PROJECT' ? '🌱 신규 프로젝트 미팅' : (p ? p.project_name : '미지정'); 
+      return `<tr class="cursor-pointer align-middle" onclick="viewMeetingDetail('${m.meeting_id}')" onmouseover="this.style.backgroundColor='#f8f9fa'" onmouseout="this.style.backgroundColor=''"><td><span class="badge bg-info text-dark shadow-sm">${pName}</span></td><td><span class="badge bg-secondary border me-2">${m.meeting_type || '기타'}</span><strong>${m.title || ''}</strong></td><td>${formatDateOnly(m.meeting_date)}</td><td>${formatPos(m.writer) || ''}</td></tr>`; 
+    }).join(''); 
+    root.innerHTML = `<div class="d-flex justify-content-between align-items-center mb-4"><h2>🗓️ 프로젝트 회의록</h2><button class="btn btn-primary shadow-sm fw-bold" onclick="showMeetingForm()">+ 새 회의록 작성</button></div><div class="card shadow-sm border-0"><div class="card-body p-0"><table class="table table-hover mb-0"><thead class="table-light"><tr><th>관련 프로젝트</th><th>회의 제목</th><th>회의 일자</th><th>작성자</th></tr></thead><tbody>${tableRows || '<tr><td colspan="4" class="text-center py-5 text-muted">등록된 회의록이 없습니다.</td></tr>'}</tbody></table></div></div>`; 
+  }
+  
+  function showMeetingForm(defaultProjectId = '') { 
+    const options = globalData.projects.filter(p=>['active','hold'].includes(String(p.status||'').trim().toLowerCase())).map(p => `<option value="${p.project_id}" ${p.project_id === defaultProjectId ? 'selected' : ''}>[${p.client_name || '-'}] ${p.project_name}</option>`).join(''); 
+    const todayStr = new Date().toISOString().split('T')[0]; 
+    
+    document.getElementById('app-root').innerHTML = `
+      <h2 class="mb-4">새 회의록 작성</h2>
+      <div class="card shadow-sm border-primary"><div class="card-body p-4">
+        <form onsubmit="submitMeeting(event)">
+          <div class="row mb-3">
+            <div class="col-md-6">
+              <label class="form-label fw-bold">관련 프로젝트</label>
+              <select class="form-select border-primary fw-bold" name="project_id" required>
+                <option value="">선택 (진행 중인 프로젝트)</option>
+                ${options}
+                <option value="NEW_PROJECT" class="text-success fw-bold" ${defaultProjectId === 'NEW_PROJECT' ? 'selected' : ''}>🌱 [신규 프로젝트 미팅]</option>
+              </select>
+            </div>
+            <div class="col-md-6"><label class="form-label fw-bold">회의 일자</label><input type="date" class="form-control border-primary fw-bold" name="meeting_date" required value="${todayStr}"></div>
+          </div>
+          <div class="mb-3"><label class="form-label fw-bold">회의 제목</label><input type="text" class="form-control fw-bold fs-5 border-primary" name="title" required></div>
+          
+          <div class="row mb-4">
+            <div class="col-md-4"><label class="form-label fw-bold text-primary">회의 종류</label><select class="form-select fw-bold" name="meeting_type"><option value="주간/정기 회의">주간/정기 회의</option><option value="고객사 미팅">고객사 미팅</option><option value="긴급/이슈 미팅">긴급/이슈 미팅</option><option value="기타">기타</option></select></div>
+            <div class="col-md-4"><label class="form-label fw-bold">회의 장소/링크</label><input type="text" class="form-control" name="location"></div>
+            <div class="col-md-4"><label class="form-label fw-bold">참석자</label><input type="text" class="form-control" name="attendees"></div>
+          </div>
+          
+          <div class="mb-2 d-flex justify-content-between align-items-end border-bottom pb-2">
+            <label class="form-label mb-0 fw-bold text-primary">회의 내용</label>
+            <div>
+              <span class="text-muted small me-2 fw-bold">💡 템플릿:</span>
+              <button type="button" class="btn btn-sm btn-outline-primary py-0 fw-bold shadow-sm" onclick="insertMeetingTemplate('general')">📝 일반/정기 회의</button>
+              <button type="button" class="btn btn-sm btn-outline-success py-0 fw-bold shadow-sm mx-1" onclick="insertMeetingTemplate('client')">🤝 고객사 미팅</button>
+              <button type="button" class="btn btn-sm btn-outline-danger py-0 fw-bold shadow-sm" onclick="insertMeetingTemplate('issue')">🚨 이슈/긴급 회의</button>
+            </div>
+          </div>
+          <textarea class="form-control border-primary" id="meeting-content-input" name="content" rows="14" required></textarea>
+          
+          <div class="d-flex justify-content-end gap-2 mt-4 pt-3 border-top"><button type="button" class="btn btn-light fw-bold" onclick="loadView('meetings')">취소</button><button type="submit" class="btn btn-primary btn-lg px-5 shadow-sm fw-bold">회의록 저장</button></div>
+        </form>
+      </div></div>`; 
+  }
+  
+  function insertMeetingTemplate(type) { 
+    const textarea = document.getElementById('meeting-content-input'); 
+    let template = ''; 
+    if (type === 'general') { template = `[회의 안건]\n- \n\n[회의 내용]\n- \n\n[결정 사항]\n- \n\n[액션 아이템]\n- `; } 
+    else if (type === 'client') { template = `[미팅 안건]\n- \n\n[고객사 주요 요구사항 및 피드백]\n- \n\n[당사 대응 방안 및 협의 내용]\n- \n\n[액션 아이템]\n- `; } 
+    else if (type === 'issue') { template = `[이슈 안건]\n- \n\n[원인 분석 및 논의 내용]\n- \n\n[해결 방안 및 결정 사항]\n- \n\n[액션 아이템]\n- `; } 
+    if(textarea.value.trim() !== '' && !confirm('작성 중인 내용이 덮어씌워집니다. 템플릿을 불러오시겠습니까?')) return; 
+    textarea.value = template; 
+  }
+
+  async function submitMeeting(e) { 
+    e.preventDefault(); const f = e.target; const btn = f.querySelector('button[type="submit"]'); btn.disabled = true; btn.innerText = '저장 중...';
+    try { 
+      const payload = { project_id: f.project_id.value, title: f.title.value, meeting_date: f.meeting_date.value, attendees: f.attendees.value, content: f.content.value, writer: mySession.name || mySession.email, meeting_type: f.meeting_type.value, location: f.location.value }; 
+      const res = await new Promise((resolve, reject) => { google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).createMeeting(payload); });
+      globalData.meetings.unshift({ meeting_id: res.meetingId, ...payload, created_at: new Date().toISOString() }); 
+      if(typeof showToast === 'function') showToast('✅ 회의록이 성공적으로 등록되었습니다.', 'success'); loadView('meetings'); 
+    } catch(err) { alert('오류: ' + err.message); btn.disabled = false; btn.innerText = '회의록 저장'; } 
+  }
+  
+  function viewMeetingDetail(meetingId) { 
+    const m = globalData.meetings.find(x => x.meeting_id === meetingId); if(!m) return; 
+    const p = globalData.projects.find(prj => prj.project_id === m.project_id); 
+    const pName = m.project_id === 'NEW_PROJECT' ? '🌱 신규 프로젝트 미팅' : (p ? p.project_name : '미지정'); 
+    const canEdit = mySession.role === 'Admin' || mySession.role === '그룹장' || mySession.name === m.writer; 
+    const prjOptions = globalData.projects.map(prj => `<option value="${prj.project_id}" ${prj.project_id === m.project_id ? 'selected' : ''}>[${prj.client_name || '-'}] ${prj.project_name}</option>`).join('');
+
+    document.getElementById('app-root').innerHTML = `
+      <div class="mb-3"><button class="btn btn-sm btn-outline-secondary fw-bold" onclick="loadView('meetings')">← 목록으로 돌아가기</button> <button class="btn btn-sm btn-outline-secondary ms-2 fw-bold" onclick="if(typeof viewProjectDetail === 'function' && '${m.project_id}' !== 'NEW_PROJECT') viewProjectDetail('${m.project_id}')">📂 소속 프로젝트 보기</button></div>
+      <div class="card shadow-sm mb-4 border-info">
+        <div class="card-header bg-white py-3 d-flex justify-content-between align-items-start border-bottom">
+          <div>
+            <div class="mb-2"><span class="badge bg-info text-dark shadow-sm px-2 py-1 fs-6 me-2">${pName}</span><span class="badge bg-secondary border">${m.meeting_type || '분류미정'}</span></div>
+            <h4 class="mb-2 text-dark fw-bold">${m.title}</h4>
+            <div class="text-muted small mt-2 d-flex flex-wrap gap-3">
+              <span><strong class="text-dark">📅 일자:</strong> ${formatDateOnly(m.meeting_date)}</span>
+              <span><strong class="text-dark">✍️ 작성자:</strong> ${formatPos(m.writer)}</span>
+              <span><strong class="text-dark">👥 참석자:</strong> ${m.attendees || '미기재'}</span>
+              <span><strong class="text-dark">📍 장소/링크:</strong> ${m.location ? (m.location.startsWith('http') ? `<a href="${m.location}" target="_blank">${m.location}</a>` : m.location) : '미기재'}</span>
+            </div>
+          </div>
+          <div>${canEdit ? `<button class="btn btn-sm btn-outline-primary shadow-sm fw-bold me-1" onclick="toggleMeetingEdit('${meetingId}')">✏️ 수정</button><button class="btn btn-sm btn-outline-danger shadow-sm fw-bold" onclick="deleteMeetingHandler('${meetingId}')">🗑️ 삭제</button>` : ''}</div>
+        </div>
+        <div class="card-body bg-light" style="min-height: 350px;">
+          <div id="meeting-read-${meetingId}" class="p-4 bg-white border rounded shadow-sm fs-6" style="white-space: pre-wrap; line-height: 1.8;">${m.content}</div>
+          
+          <form id="meeting-edit-${meetingId}" style="display:none;" onsubmit="submitMeetingEdit(event, '${meetingId}')" class="bg-white p-4 border border-primary rounded shadow-sm">
+            <h6 class="fw-bold text-primary mb-3">🛠️ 회의록 수정</h6>
+            <label class="form-label small text-muted fw-bold mb-1">관련 프로젝트 재지정</label>
+            <select class="form-select mb-3 fw-bold" name="project_id">
+              <option value="">프로젝트 미지정 (선택)</option>
+              ${prjOptions}
+              <option value="NEW_PROJECT" class="text-success fw-bold" ${m.project_id === 'NEW_PROJECT' ? 'selected' : ''}>🌱 [신규 프로젝트 미팅]</option>
+            </select>
+            <label class="form-label small text-muted fw-bold mb-1">회의 제목</label>
+            <input type="text" class="form-control mb-3 fw-bold border-primary" name="title" value="${m.title}" required>
+            <div class="row mb-3">
+              <div class="col-md-3"><label class="form-label small text-muted fw-bold mb-1">회의 종류</label><select class="form-select fw-bold" name="meeting_type"><option value="주간/정기 회의" ${m.meeting_type==='주간/정기 회의'?'selected':''}>주간/정기 회의</option><option value="고객사 미팅" ${m.meeting_type==='고객사 미팅'?'selected':''}>고객사 미팅</option><option value="긴급/이슈 미팅" ${m.meeting_type==='긴급/이슈 미팅'?'selected':''}>긴급/이슈 미팅</option><option value="기타" ${m.meeting_type==='기타'?'selected':''}>기타</option></select></div>
+              <div class="col-md-3"><label class="form-label small text-muted fw-bold mb-1">회의 일자</label><input type="date" class="form-control fw-bold" name="meeting_date" value="${formatDateOnly(m.meeting_date)}" required></div>
+              <div class="col-md-3"><label class="form-label small text-muted fw-bold mb-1">참석자</label><input type="text" class="form-control" name="attendees" value="${m.attendees || ''}"></div>
+              <div class="col-md-3"><label class="form-label small text-muted fw-bold mb-1">회의 장소/링크</label><input type="text" class="form-control" name="location" value="${m.location || ''}"></div>
+            </div>
+            <label class="form-label small text-muted fw-bold mb-1">회의 내용</label>
+            <textarea class="form-control mb-3 border-primary" name="content" rows="12" required>${m.content}</textarea>
+            <div class="text-end border-top pt-3"><button type="button" class="btn btn-secondary fw-bold me-2" onclick="toggleMeetingEdit('${meetingId}')">취소</button> <button type="submit" class="btn btn-primary fw-bold px-4">수정 완료</button></div>
+          </form>
+        </div>
+      </div>`; 
+  }
+  
+  function toggleMeetingEdit(id) { const read = document.getElementById(`meeting-read-${id}`); const edit = document.getElementById(`meeting-edit-${id}`); if(read.style.display==='none'){ read.style.display='block'; edit.style.display='none'; } else { read.style.display='none'; edit.style.display='block'; } }
+  
+  async function submitMeetingEdit(e, id) { 
+    e.preventDefault(); const f=e.target; const btn = f.querySelector('button[type="submit"]'); btn.disabled = true; btn.innerText = '수정 중...';
+    try { 
+      const payload = { meeting_id: id, project_id: f.project_id.value, title: f.title.value, meeting_date: f.meeting_date.value, attendees: f.attendees.value, content: f.content.value, meeting_type: f.meeting_type.value, location: f.location.value };
+      await new Promise((resolve, reject) => { google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).updateMeeting(payload); });
+      if(typeof showToast === 'function') showToast('✅ 회의록이 수정되었습니다.', 'success');
+      await initDashboard(false); viewMeetingDetail(id); 
+    } catch(err){ alert('수정 실패: '+err.message); btn.disabled = false; btn.innerText = '수정 완료'; } 
+  }
+  
+  async function deleteMeetingHandler(id) { if(!confirm('회의록을 삭제하시겠습니까?')) return; try { await new Promise((resolve, reject) => { google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).deleteMeeting({ meeting_id: id }); }); if(typeof showToast === 'function') showToast('🗑️ 회의록이 삭제되었습니다.', 'secondary'); globalData.meetings = globalData.meetings.filter(m => m.meeting_id !== id); loadView('meetings'); } catch(err){ alert('삭제 실패: '+err.message); } }
+</script>

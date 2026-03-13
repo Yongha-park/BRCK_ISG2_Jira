@@ -1,0 +1,233 @@
+<script>
+  // ============================================================================
+  // [관리자 모듈] 1. 👥 사용자 관리 / 2. 📊 전사 리소스 현황판 (기존 유지)
+  // ============================================================================
+  function renderAdminUsers(root) {
+    const users = globalData.users.sort((a,b) => (a.role === 'Pending' ? -1 : 1));
+    const rows = users.map(u => `<tr class="align-middle ${u.role === 'Pending' ? 'table-warning' : ''}"><td><strong>${u.name}</strong><br><small class="text-muted">${u.email}</small></td><td><select class="form-select form-select-sm border-${u.role === 'Pending' ? 'danger fw-bold' : 'secondary'}" onchange="quickUpdateUser('${u.email}', 'role', this.value)"><option value="Pending" ${u.role==='Pending'?'selected':''}>⏳ 승인 대기</option><option value="User" ${u.role==='User'?'selected':''}>👤 일반(사원)</option><option value="PM" ${u.role==='PM'?'selected':''}>🎯 책임(PM)</option><option value="팀장" ${u.role==='팀장'?'selected':''}>👑 팀장</option><option value="그룹장" ${u.role==='그룹장'?'selected':''}>🏢 그룹장</option><option value="Admin" ${u.role==='Admin'?'selected':''}>🛠️ Admin</option></select></td><td><input type="text" class="form-control form-control-sm" value="${u.position||''}" onchange="quickUpdateUser('${u.email}', 'position', this.value)" placeholder="예: 선임연구원"></td><td class="text-center"><button class="btn btn-sm btn-outline-danger" onclick="deleteUserHandler('${u.email}')">삭제</button></td></tr>`).join('');
+    root.innerHTML = `<div class="d-flex justify-content-between align-items-center mb-4"><h2>👥 사용자 관리 & 가입 승인</h2></div><div class="card shadow-sm border-0"><div class="card-body p-0"><table class="table table-hover mb-0"><thead class="table-light"><tr><th>이름 / 이메일</th><th style="width:200px;">시스템 권한 (승인)</th><th style="width:200px;">직급 (호칭)</th><th style="width:80px;">관리</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+  }
+  async function quickUpdateUser(email, field, value) { try { const payload = { email: email }; payload[field] = value; await new Promise((resolve, reject) => { google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).saveUser(payload); }); const u = globalData.users.find(x => x.email === email); if (u) u[field] = value; showToast(`✅ 업데이트 되었습니다.`, 'success'); } catch(err) { alert('실패: ' + err.message); } }
+
+  let draggedResRow = null;
+  function resDragStart(e) { draggedResRow = e.currentTarget; e.currentTarget.style.opacity = '0.4'; e.dataTransfer.effectAllowed = 'move'; }
+  function resDragOver(e) { e.preventDefault(); const targetRow = e.currentTarget; if (targetRow !== draggedResRow && targetRow.tagName === 'TR') { const bounding = targetRow.getBoundingClientRect(); const offset = bounding.y + (bounding.height / 2); if (e.clientY > offset) targetRow.after(draggedResRow); else targetRow.before(draggedResRow); } }
+  function resDragEnd(e) { e.currentTarget.style.opacity = '1'; const tbody = document.getElementById('resource-tbody'); if(tbody) { const emails = Array.from(tbody.querySelectorAll('tr[data-email]')).map(tr => tr.getAttribute('data-email')); localStorage.setItem('isg2_resource_user_order', JSON.stringify(emails)); } }
+
+  function renderResources(root, viewType = 'table') {
+    const today = new Date(); const months = []; for(let i = -1; i <= 10; i++) { let d = new Date(today.getFullYear(), today.getMonth() + i, 1); months.push({ year: d.getFullYear(), month: d.getMonth() + 1, dateStr: `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}` }); }
+    let activeUsers = globalData.users.filter(u => u.role !== 'Pending'); const savedOrder = JSON.parse(localStorage.getItem('isg2_resource_user_order') || '[]');
+    if (savedOrder.length > 0) { activeUsers.sort((a, b) => { let idxA = savedOrder.indexOf(a.email); let idxB = savedOrder.indexOf(b.email); if (idxA === -1) idxA = 999; if (idxB === -1) idxB = 999; return idxA - idxB; }); }
+    const thHtml = months.map(m => `<th class="text-center align-middle" style="min-width: 85px;">${m.year}년<br>${m.month}월</th>`).join('');
+    const userRows = activeUsers.map((u, i) => {
+      let tdHtml = ''; months.forEach(m => {
+        let monthTotalPct = 0; const targetYearMonth = m.dateStr;
+        globalData.resources.filter(r => r.email === u.email).forEach(r => { if (!r.start_date || !r.end_date) return; const s = r.start_date.substring(0, 7); const e = r.end_date.substring(0, 7); if (targetYearMonth >= s && targetYearMonth <= e) { monthTotalPct += Number(r.allocation_pct || 0); } });
+        let bgClass = 'bg-light text-muted'; let fwClass = 'fw-normal'; if (monthTotalPct > 150) { bgClass = 'bg-danger text-white shadow-sm'; fwClass = 'fw-bold'; } else if (monthTotalPct > 100) { bgClass = 'bg-warning text-dark shadow-sm'; fwClass = 'fw-bold'; } else if (monthTotalPct > 0) { bgClass = 'bg-success bg-opacity-25 text-success border border-success border-opacity-50'; fwClass = 'fw-bold'; }
+        tdHtml += `<td class="text-center align-middle p-1"><div class="rounded py-2 ${bgClass} ${fwClass}" style="font-size:0.85rem;">${monthTotalPct}%</div></td>`;
+      });
+      return `<tr draggable="true" ondragstart="resDragStart(event)" ondragover="resDragOver(event)" ondragend="resDragEnd(event)" data-email="${u.email}" style="cursor: grab;"><td class="align-middle fw-bold text-dark border-end bg-white position-sticky start-0" style="z-index: 1; min-width: 170px; box-shadow: 2px 0 5px rgba(0,0,0,0.05);"><span class="text-secondary opacity-50 me-2 fs-5" style="vertical-align: middle;">⣿</span>👤 ${u.name} <span class="badge bg-secondary fw-normal small ms-1">${u.position||''}</span></td>${tdHtml}</tr>`;
+    }).join('');
+    root.innerHTML = `<div class="d-flex justify-content-between align-items-center mb-3"><h2>📊 전사 리소스(M/M) 1년 현황판</h2></div><div class="d-flex gap-3 mb-3 small fw-bold"><span class="badge bg-light text-muted border px-3 py-2">0% (대기)</span><span class="badge bg-success bg-opacity-25 text-success border border-success px-3 py-2">1~100% (적정)</span><span class="badge bg-warning text-dark px-3 py-2 shadow-sm">101~150% (주의)</span><span class="badge bg-danger text-white px-3 py-2 shadow-sm">🚨 150% 초과 (과부하)</span></div><div class="card shadow-sm border-0"><div class="card-body p-0 table-responsive" style="max-height: 600px; overflow: auto;"><table class="table table-borderless mb-0 text-nowrap"><thead class="table-dark border-bottom position-sticky top-0" style="z-index: 2;"><tr><th class="border-end position-sticky start-0 align-middle bg-dark" style="z-index: 3; min-width: 170px;">팀원 이름 (드래그 정렬)</th>${thHtml}</tr></thead><tbody id="resource-tbody" class="border-top">${userRows}</tbody></table></div></div>`;
+  }
+
+  // ============================================================================
+  // [관리자 모듈] 3. 💰 수주/마진 & 기수(10월~9월) 발생 매출 매트릭스 보드 (🚀 개편)
+  // ============================================================================
+  let currentFiscalYear = new Date().getMonth() >= 9 ? new Date().getFullYear() : new Date().getFullYear() - 1;
+
+  function renderSales(root) {
+    const activeProjects = globalData.projects.filter(p => ['active', 'hold', 'done'].includes(String(p.status).toLowerCase()));
+    
+    // 1. 글로벌 기본 단가표 맵
+    const defaultCostMap = {}; 
+    (globalData.unitCosts || []).forEach(c => { defaultCostMap[c.grade] = Number(c.monthly_cost || 0); });
+
+    // 2. 기수(Fiscal Year) 월 배열 생성 (10월 ~ 익년 9월)
+    const fyMonths = [];
+    for(let i=0; i<12; i++) {
+      let m = 10 + i; let y = currentFiscalYear;
+      if (m > 12) { m -= 12; y += 1; }
+      fyMonths.push({ year: y, month: m, dateStr: `${y}-${String(m).padStart(2,'0')}` });
+    }
+
+    const thHtml = fyMonths.map(m => `<th class="text-center align-middle" style="min-width:70px;">${m.month}월</th>`).join('');
+
+    const rows = activeProjects.map(p => {
+      const cur = p.currency === 'USD' ? '$' : '₩';
+      const rev = Number(p.revenue || 0);
+      const isInc = p.is_incentive === 'Y';
+      
+      // 인센티브 및 회사 매출 분배
+      let incAmt = 0; let marginAmt = rev;
+      if (isInc && rev > 0) { incAmt = rev * 0.1; marginAmt = rev * 0.9; }
+
+      // 3. 프로젝트 개별 단가표 병합 (Fallback 로직)
+      let pCostMap = { ...defaultCostMap };
+      if (p.custom_costs) {
+        try { const custom = JSON.parse(p.custom_costs); pCostMap = { ...pCostMap, ...custom }; } catch(e) {}
+      }
+
+      // 4. 월별 발생 매출 계산
+      let totalFyRev = 0;
+      let monthTds = '';
+      const pRes = globalData.resources.filter(r => r.project_id === p.project_id);
+
+      fyMonths.forEach(m => {
+        let mRev = 0;
+        pRes.forEach(r => {
+          if (!r.start_date || !r.end_date) return;
+          const s = r.start_date.substring(0, 7); const e = r.end_date.substring(0, 7);
+          if (m.dateStr >= s && m.dateStr <= e) {
+            const rank = r.rank || 'S';
+            const unitCost = pCostMap[rank] || 0; 
+            mRev += (Number(r.allocation_pct || 0) / 100) * unitCost;
+          }
+        });
+        totalFyRev += mRev;
+        monthTds += `<td class="text-end text-success">${mRev > 0 ? Math.round(mRev).toLocaleString() : '-'}</td>`;
+      });
+
+      return `
+        <tr class="align-middle" id="fin-view-${p.project_id}">
+          <td class="fw-bold fs-6 border-end" style="min-width: 200px;">
+            ${isInc ? '<span class="badge bg-warning text-dark me-1" title="추가 수주 업무 (인센티브 대상)">🎁</span>' : ''}
+            ${p.project_name}
+          </td>
+          <td class="text-center fw-bold text-secondary bg-light border-end">${cur}</td>
+          <td class="text-dark fw-bold text-end border-end">${rev > 0 ? rev.toLocaleString() : '-'}</td>
+          <td class="text-warning text-dark text-end border-end" style="background-color:#fff3cd;">${incAmt > 0 ? Math.round(incAmt).toLocaleString() : '-'}</td>
+          <td class="text-primary fw-bold text-end border-end">${marginAmt > 0 ? Math.round(marginAmt).toLocaleString() : '-'}</td>
+          ${monthTds}
+          <td class="text-success fw-bold text-end border-start bg-success bg-opacity-10">${totalFyRev > 0 ? Math.round(totalFyRev).toLocaleString() : '-'}</td>
+          <td class="text-center"><button class="btn btn-sm btn-outline-primary fw-bold shadow-sm" onclick="toggleFinEdit('${p.project_id}')">재무/단가 설정</button></td>
+        </tr>
+        
+        <tr class="bg-light border-start border-end border-bottom border-primary border-opacity-50" id="fin-edit-${p.project_id}" style="display:none;">
+          <td colspan="18" class="p-3">
+            <div class="row align-items-start">
+              <div class="col-md-4 border-end pe-4">
+                <h6 class="fw-bold text-dark mb-3"><i class="fa fa-money-bill"></i> 기본 재무 설정</h6>
+                <div class="mb-2"><label class="form-label small text-muted mb-1">통화</label><select class="form-select form-select-sm fw-bold" id="cur-${p.project_id}"><option value="KRW" ${p.currency!=='USD'?'selected':''}>KRW (₩)</option><option value="USD" ${p.currency==='USD'?'selected':''}>USD ($)</option></select></div>
+                <div class="mb-2"><label class="form-label small text-muted mb-1">총 수주액(Revenue)</label><input type="number" class="form-control form-control-sm fw-bold text-primary" id="rev-${p.project_id}" value="${rev}"></div>
+                <div class="form-check mt-3"><input class="form-check-input border-warning" type="checkbox" id="inc-${p.project_id}" ${isInc?'checked':''}><label class="form-check-label fw-bold text-warning text-dark" for="inc-${p.project_id}">이 프로젝트는 추가 업무입니다 (수주액의 10% 인센티브 자동 분배)</label></div>
+              </div>
+              <div class="col-md-8 ps-4">
+                <h6 class="fw-bold text-primary mb-3">⚙️ 이 프로젝트만의 전용 랭크 단가 (Override)</h6>
+                <div class="alert alert-secondary small py-2 mb-3">입력칸을 비워두면 글로벌 기본 단가가 적용됩니다. 이 프로젝트에서만 다르게 적용되는 단가가 있다면 입력하세요.</div>
+                <div class="row g-2 mb-3">
+                  <div class="col"><label class="small fw-bold">S 랭크 단가</label><input type="number" class="form-control form-control-sm border-primary custom-cost-input" data-rank="S" value="${pCostMap['S']!==defaultCostMap['S']?pCostMap['S']:''}" placeholder="기본: ${defaultCostMap['S']||0}"></div>
+                  <div class="col"><label class="small fw-bold">A 랭크 단가</label><input type="number" class="form-control form-control-sm border-primary custom-cost-input" data-rank="A" value="${pCostMap['A']!==defaultCostMap['A']?pCostMap['A']:''}" placeholder="기본: ${defaultCostMap['A']||0}"></div>
+                  <div class="col"><label class="small fw-bold">B 랭크 단가</label><input type="number" class="form-control form-control-sm border-primary custom-cost-input" data-rank="B" value="${pCostMap['B']!==defaultCostMap['B']?pCostMap['B']:''}" placeholder="기본: ${defaultCostMap['B']||0}"></div>
+                  <div class="col"><label class="small fw-bold">C 랭크 단가</label><input type="number" class="form-control form-control-sm border-primary custom-cost-input" data-rank="C" value="${pCostMap['C']!==defaultCostMap['C']?pCostMap['C']:''}" placeholder="기본: ${defaultCostMap['C']||0}"></div>
+                  <div class="col"><label class="small fw-bold">D 랭크 단가</label><input type="number" class="form-control form-control-sm border-primary custom-cost-input" data-rank="D" value="${pCostMap['D']!==defaultCostMap['D']?pCostMap['D']:''}" placeholder="기본: ${defaultCostMap['D']||0}"></div>
+                  <div class="col"><label class="small fw-bold">E 랭크 단가</label><input type="number" class="form-control form-control-sm border-primary custom-cost-input" data-rank="E" value="${pCostMap['E']!==defaultCostMap['E']?pCostMap['E']:''}" placeholder="기본: ${defaultCostMap['E']||0}"></div>
+                </div>
+                <div class="text-end mt-2"><button class="btn btn-sm btn-secondary me-1" onclick="toggleFinEdit('${p.project_id}')">취소</button><button class="btn btn-sm btn-primary fw-bold px-4 shadow-sm" onclick="saveFinancials('${p.project_id}')">저장 및 업데이트</button></div>
+              </div>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join('');
+
+    root.innerHTML = `
+      <div class="d-flex justify-content-between align-items-center mb-3">
+        <h2>💰 수주/매출 대시보드 <span class="badge bg-primary ms-2 fs-6">기수(FY) 매트릭스</span></h2>
+        <div>
+          <button class="btn btn-sm btn-outline-secondary fw-bold me-2" onclick="changeFY(-1)">◀ 이전 기수</button>
+          <span class="fs-5 fw-bold text-dark mx-2">제 ${currentFiscalYear - 2000 + 1}기 (${currentFiscalYear}.10 ~ ${currentFiscalYear+1}.09)</span>
+          <button class="btn btn-sm btn-outline-secondary fw-bold ms-2" onclick="changeFY(1)">다음 기수 ▶</button>
+          <button class="btn btn-outline-primary fw-bold ms-4" onclick="loadView('pm_costs')">⚙️ 글로벌 기본 단가표 관리</button>
+        </div>
+      </div>
+      <div class="card shadow-sm border-0"><div class="card-body p-0 table-responsive" style="max-height: 700px; overflow: auto;">
+        <table class="table table-hover mb-0 text-nowrap table-bordered">
+          <thead class="table-dark position-sticky top-0" style="z-index: 2;">
+            <tr>
+              <th rowspan="2" class="align-middle text-center border-end bg-dark position-sticky start-0" style="z-index: 3;">프로젝트명</th>
+              <th colspan="4" class="text-center border-end bg-secondary">수주 및 마진 정보 (전체)</th>
+              <th colspan="12" class="text-center text-success bg-dark">월별 팀 발생 매출 (해당 기수 기준)</th>
+              <th rowspan="2" class="align-middle text-center bg-dark border-start text-success">기수 누계</th>
+              <th rowspan="2" class="align-middle text-center bg-dark">관리</th>
+            </tr>
+            <tr>
+              <th class="text-center bg-secondary border-end">통화</th>
+              <th class="text-center bg-secondary border-end">총 수주액</th>
+              <th class="text-center text-warning bg-secondary border-end">인센티브(10%)</th>
+              <th class="text-center text-white bg-secondary border-end">일반 마진(90%)</th>
+              ${thHtml}
+            </tr>
+          </thead>
+          <tbody>${rows || '<tr><td colspan="18" class="text-center py-5">해당 데이터가 없습니다.</td></tr>'}</tbody>
+        </table>
+      </div></div>
+    `;
+  }
+
+  function changeFY(dir) { currentFiscalYear += dir; renderSales(document.getElementById('app-root')); }
+  function toggleFinEdit(id) { const tr = document.getElementById(`fin-edit-${id}`); if(tr.style.display==='none') tr.style.display='table-row'; else tr.style.display='none'; }
+
+  async function saveFinancials(projectId) {
+    const cur = document.getElementById(`cur-${projectId}`).value;
+    const rev = document.getElementById(`rev-${projectId}`).value;
+    const isInc = document.getElementById(`inc-${projectId}`).checked ? 'Y' : 'N';
+    
+    // 개별 단가 수집
+    const customCosts = {};
+    const inputs = document.getElementById(`fin-edit-${projectId}`).querySelectorAll('.custom-cost-input');
+    inputs.forEach(inp => { if(inp.value.trim() !== '') customCosts[inp.getAttribute('data-rank')] = Number(inp.value); });
+    const customStr = Object.keys(customCosts).length > 0 ? JSON.stringify(customCosts) : '';
+
+    try {
+      await new Promise((resolve, reject) => { 
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).updateProjectInfo({ 
+          projectId: projectId, currency: cur, revenue: Number(rev), is_incentive: isInc, custom_costs: customStr
+        }); 
+      });
+      const p = globalData.projects.find(x => x.project_id === projectId);
+      if(p) { p.currency = cur; p.revenue = Number(rev); p.is_incentive = isInc; p.custom_costs = customStr; }
+      showToast('성공적으로 업데이트되었습니다.', 'success');
+      renderSales(document.getElementById('app-root'));
+    } catch(err) { alert('업데이트 실패: ' + err.message); }
+  }
+
+  // ============================================================================
+  // [관리자 모듈] 4. ⚙️ 글로벌 디폴트 단가표 관리
+  // ============================================================================
+  function renderPmCosts(root) {
+    const rows = (globalData.unitCosts || []).map(c => `
+      <tr class="align-middle">
+        <td><strong class="text-primary fs-5">${c.grade}</strong></td>
+        <td class="fw-bold fs-6">${Number(c.monthly_cost).toLocaleString()}</td>
+        <td class="text-center"><button class="btn btn-sm btn-outline-danger" onclick="deleteCostHandler('${c.cost_id}')">삭제</button></td>
+      </tr>
+    `).join('');
+
+    root.innerHTML = `
+      <div class="mb-3"><button class="btn btn-sm btn-outline-secondary fw-bold" onclick="loadView('sales')">← 매출 현황판으로 돌아가기</button></div>
+      <div class="row">
+        <div class="col-md-5">
+          <div class="card shadow-sm border-primary">
+            <div class="card-header bg-primary text-white fw-bold">➕ 신규 랭크 단가 등록</div>
+            <div class="card-body">
+              <form onsubmit="submitCost(event)">
+                <div class="mb-3"><label class="form-label">랭크명</label><input type="text" class="form-control" name="grade" placeholder="예: S, A, B, C..." required></div>
+                <div class="mb-3"><label class="form-label">1 M/M 글로벌 기준 단가 (숫자만)</label><input type="number" class="form-control" name="monthly_cost" placeholder="예: 12000" required></div>
+                <button type="submit" class="btn btn-primary w-100 fw-bold">등록하기</button>
+              </form>
+            </div>
+          </div>
+        </div>
+        <div class="col-md-7">
+          <div class="card shadow-sm border-0">
+            <div class="card-header bg-light fw-bold text-dark border-bottom">🏢 회사 전체 기본 단가표 (Default)</div>
+            <table class="table table-hover mb-0"><thead class="table-light"><tr><th>랭크 (Rank)</th><th>M/M 단가</th><th class="text-center">액션</th></tr></thead><tbody>${rows || '<tr><td colspan="3" class="text-center py-4">등록된 단가표가 없습니다.</td></tr>'}</tbody></table>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  async function submitCost(e) { e.preventDefault(); const f = e.target; try { await new Promise((resolve, reject) => { google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).saveUnitCost({ project_id: 'GLOBAL', grade: f.grade.value, monthly_cost: f.monthly_cost.value }); }); showToast('단가가 등록되었습니다.', 'success'); await initDashboard(false); loadView('pm_costs'); } catch(err) { alert('오류: ' + err.message); } }
+  async function deleteCostHandler(costId) { if(!confirm('단가를 삭제하시겠습니까?')) return; try { await new Promise((resolve, reject) => { google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).deleteUnitCost({ cost_id: costId }); }); showToast('삭제되었습니다.', 'secondary'); await initDashboard(false); loadView('pm_costs'); } catch(e) { alert('오류: ' + e.message); } }
+</script>

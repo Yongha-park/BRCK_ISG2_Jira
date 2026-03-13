@@ -1,0 +1,988 @@
+<script>
+  // ============================================================================
+  // 이슈 모듈 v3 — 이슈 링크, 워크로그, 템플릿, @멘션, 일괄편집, 스프린트 배정
+  // ============================================================================
+
+  // ─────────────────────────────────────────────
+  // 이슈 목록 / 칸반
+  // ─────────────────────────────────────────────
+  function renderIssues(root, viewType, subTab) {
+    viewType = viewType || 'list';
+    subTab   = subTab   || 'active';
+
+    function safeProjStatus(pId) {
+      var p = (globalData.projects||[]).find(function(x){ return String(x.project_id) === String(pId); });
+      return p ? String(p.status||'').trim().toLowerCase() : 'unknown';
+    }
+
+    var myName    = (mySession.name || '').toLowerCase();
+    var isManager = ['Admin','PM','팀장','그룹장'].indexOf(mySession.role) !== -1;
+
+    var visibleIssues = isManager
+      ? (globalData.issues || [])
+      : (globalData.issues || []).filter(function(i) {
+          return String(i.reporter||'').toLowerCase().includes(myName)
+              || String(i.assignees||'').toLowerCase().includes(myName);
+        });
+
+    var activeIssues = visibleIssues.filter(function(i){ return ['active','hold','unknown'].indexOf(safeProjStatus(i.project_id)) !== -1; });
+    var closedIssues = visibleIssues.filter(function(i){ return ['done','closed','dropped'].indexOf(safeProjStatus(i.project_id)) !== -1; });
+
+    if (viewType === 'list') {
+      var targetIssues = (subTab === 'active') ? activeIssues : closedIssues;
+
+      var tableRows = targetIssues
+        .sort(function(a,b){ return new Date(b.created_at) - new Date(a.created_at); })
+        .map(function(i) {
+          var p = (globalData.projects||[]).find(function(prj){ return String(prj.project_id) === String(i.project_id); });
+          var pNameHtml = p
+            ? '<span class="badge bg-info text-dark shadow-sm px-2">' + p.project_name + '</span>'
+            : '<span class="badge bg-danger text-white shadow-sm px-2">🚨 미지정</span>';
+          var commentCount = (globalData.comments||[]).filter(function(c){ return c.issue_id === i.issue_id; }).length;
+          var cBadge = commentCount > 0 ? '<span class="badge bg-secondary ms-1 rounded-pill">💬 ' + commentCount + '</span>' : '';
+          var critBadge = i.priority === 'Critical' ? '<span class="badge bg-danger me-1" style="font-size:0.7rem;">크리티컬</span>' : '';
+          var bc = getIssueBadgeClass(i.status).split(' ')[0];
+          var sprintBadge = i.sprint_id ? '<span class="badge bg-primary bg-opacity-25 text-primary ms-1" style="font-size:0.65rem;">🏃스프린트</span>' : '';
+          var blockBadge = (i.blocked_by && i.blocked_by.length > 0) ? '<span class="badge bg-danger bg-opacity-25 text-danger ms-1" style="font-size:0.65rem;">🔒 차단됨</span>' : '';
+          return '<tr class="align-middle issue-row" data-issue-id="' + i.issue_id + '">'
+            + '<td class="ps-3"><input type="checkbox" class="form-check-input issue-checkbox" data-id="' + i.issue_id + '"></td>'
+            + '<td>' + pNameHtml + '</td>'
+            + '<td class="text-primary fw-bold" style="font-size:0.9rem;">' + (i.ref_number||'-') + '</td>'
+            + '<td><strong class="text-dark">' + critBadge + i.title + '</strong>' + cBadge + sprintBadge + blockBadge + '</td>'
+            + '<td><span class="badge bg-' + bc + ' text-white shadow-sm">' + i.status + '</span></td>'
+            + '<td>' + getDdayBadge(i.due_date, i.status) + '</td>'
+            + '<td><span class="small text-muted">' + (formatAssignees(i.assignees) || '<span class="text-black-50">미지정</span>') + '</span></td>'
+            + '</tr>';
+        }).join('');
+
+      var header = isManager ? '전체' : '나의';
+      root.innerHTML = '<div class="d-flex justify-content-between align-items-center mb-3">'
+        + '<h2>📝 ' + header + ' Issues</h2>'
+        + '<div class="d-flex gap-2 align-items-center">'
+        +   '<div class="btn-group shadow-sm">'
+        +     '<button class="btn btn-secondary active fw-bold" id="view-list-btn">📋 목록</button>'
+        +     '<button class="btn btn-outline-secondary fw-bold" id="view-kanban-btn">🗂️ 칸반</button>'
+        +   '</div>'
+        +   '<div class="dropdown">'
+        +     '<button class="btn btn-outline-secondary fw-bold dropdown-toggle" data-bs-toggle="dropdown">📄 템플릿</button>'
+        +     '<ul class="dropdown-menu shadow">'
+        +       '<li><a class="dropdown-item" id="tmpl-bug">🐛 버그 리포트</a></li>'
+        +       '<li><a class="dropdown-item" id="tmpl-feat">✨ 기능 요청</a></li>'
+        +       '<li><a class="dropdown-item" id="tmpl-task">📋 일반 작업</a></li>'
+        +     '</ul>'
+        +   '</div>'
+        +   '<button class="btn btn-primary shadow-sm fw-bold" id="new-issue-btn">+ 새 이슈</button>'
+        + '</div>'
+        + '</div>'
+
+        // 일괄편집 툴바
+        + '<div id="bulk-toolbar" class="d-none alert alert-primary py-2 px-3 mb-3 d-flex align-items-center gap-3">'
+        +   '<span id="bulk-count" class="fw-bold">0개 선택됨</span>'
+        +   '<select class="form-select form-select-sm w-auto" id="bulk-status-sel">'
+        +     '<option value="">상태 변경...</option>'
+        +     '<option value="To Do">To Do</option>'
+        +     '<option value="In Progress">In Progress</option>'
+        +     '<option value="Blocked">Blocked</option>'
+        +     '<option value="Done">Done</option>'
+        +   '</select>'
+        +   '<button class="btn btn-sm btn-primary fw-bold" id="bulk-apply-btn">적용</button>'
+        +   '<button class="btn btn-sm btn-outline-secondary" id="bulk-cancel-btn">취소</button>'
+        + '</div>'
+
+        + '<ul class="nav nav-pills mb-3 pb-2 border-bottom">'
+        +   '<li class="nav-item"><a class="nav-link cursor-pointer fw-bold ' + (subTab==='active' ? 'active shadow-sm' : '') + '" id="tab-active-btn">'
+        +     '🚀 진행중 프로젝트 이슈 <span class="badge bg-light text-dark ms-1 border">' + activeIssues.length + '</span></a></li>'
+        +   '<li class="nav-item ms-2"><a class="nav-link cursor-pointer fw-bold text-secondary ' + (subTab==='closed' ? 'active bg-secondary text-white shadow-sm' : '') + '" id="tab-closed-btn">'
+        +     '🗄️ 완료 프로젝트 이슈 <span class="badge bg-light text-dark ms-1 border">' + closedIssues.length + '</span></a></li>'
+        + '</ul>'
+
+        + '<div class="card shadow-sm border-0 mb-4"><div class="card-body p-0 table-responsive">'
+        +   '<table class="table table-hover mb-0"><thead class="table-light"><tr>'
+        +     '<th class="ps-3"><input type="checkbox" class="form-check-input" id="check-all"></th>'
+        +     '<th>프로젝트</th><th>번호</th><th>제목</th><th>상태</th><th>목표일</th><th>담당자</th>'
+        +   '</tr></thead>'
+        +   '<tbody id="issues-tbody">' + (tableRows || '<tr><td colspan="7" class="text-center py-5 text-muted">이슈가 없습니다.</td></tr>') + '</tbody>'
+        + '</table></div></div>';
+
+      // 이벤트
+      document.getElementById('view-list-btn').addEventListener('click', function(){ renderIssues(root, 'list', subTab); });
+      document.getElementById('view-kanban-btn').addEventListener('click', function(){ renderIssues(root, 'kanban'); });
+      document.getElementById('new-issue-btn').addEventListener('click', function(){ showIssueForm(); });
+      document.getElementById('tmpl-bug').addEventListener('click', function(){ showIssueForm(null, 'bug'); });
+      document.getElementById('tmpl-feat').addEventListener('click', function(){ showIssueForm(null, 'feat'); });
+      document.getElementById('tmpl-task').addEventListener('click', function(){ showIssueForm(null, 'task'); });
+      document.getElementById('tab-active-btn').addEventListener('click', function(){ renderIssues(root, 'list', 'active'); });
+      document.getElementById('tab-closed-btn').addEventListener('click', function(){ renderIssues(root, 'list', 'closed'); });
+
+      // 행 클릭
+      root.querySelectorAll('.issue-row').forEach(function(row) {
+        row.addEventListener('click', function(e) {
+          if (e.target.type === 'checkbox') return;
+          viewIssueDetail(row.dataset.issueId);
+        });
+      });
+
+      // 일괄편집
+      var checkAll = document.getElementById('check-all');
+      checkAll.addEventListener('change', function() {
+        root.querySelectorAll('.issue-checkbox').forEach(function(cb){ cb.checked = checkAll.checked; });
+        updateBulkToolbar();
+      });
+      root.querySelectorAll('.issue-checkbox').forEach(function(cb) {
+        cb.addEventListener('change', function(e){ e.stopPropagation(); updateBulkToolbar(); });
+      });
+      document.getElementById('bulk-apply-btn').addEventListener('click', applyBulkStatus);
+      document.getElementById('bulk-cancel-btn').addEventListener('click', function() {
+        root.querySelectorAll('.issue-checkbox').forEach(function(cb){ cb.checked = false; });
+        updateBulkToolbar();
+      });
+
+    } else {
+      // ── 칸반 ──
+      var cols = { 'To Do':[], 'In Progress':[], 'Blocked':[], 'Done':[] };
+      activeIssues.forEach(function(i) {
+        if (cols[i.status] !== undefined) cols[i.status].push(i);
+        else cols['To Do'].push(i);
+      });
+
+      function kanbanCard(i) {
+        var p = (globalData.projects||[]).find(function(prj){ return String(prj.project_id) === String(i.project_id); });
+        var pBg = p ? 'bg-light text-dark border' : 'bg-danger text-white';
+        var critBadge = i.priority === 'Critical' ? '<span class="badge bg-danger me-1 px-1" style="font-size:0.6rem;">크리티컬</span>' : '';
+        var assigneeBadges = String(i.assignees||'').split(',').map(function(a){ return a.trim(); }).filter(Boolean)
+          .map(function(a){ return '<span class="badge bg-success bg-opacity-75 shadow-sm" style="font-size:0.65rem;">' + formatPos(a) + '</span>'; }).join('');
+        return '<div class="card mb-2 shadow-sm border-0 cursor-pointer kanban-card" draggable="true" id="card-' + i.issue_id + '" data-id="' + i.issue_id + '">'
+          + '<div class="card-body p-2">'
+          +   '<div class="mb-1 d-flex justify-content-between align-items-center">'
+          +     '<span class="badge ' + pBg + ' text-truncate" style="font-size:0.65rem;max-width:120px;">' + (p ? p.project_name : '미지정') + '</span>'
+          +     '<span class="text-primary fw-bold" style="font-size:0.7rem;">' + (i.ref_number||'') + '</span>'
+          +   '</div>'
+          +   '<div class="fw-bold text-dark mb-2 lh-sm" style="font-size:0.9rem;">' + critBadge + i.title + '</div>'
+          +   '<div class="d-flex justify-content-between align-items-center">'
+          +     '<div class="d-flex flex-wrap gap-1">' + assigneeBadges + '</div>'
+          +     getDdayBadge(i.due_date, i.status)
+          +   '</div>'
+          + '</div></div>';
+      }
+
+      function kanbanCol(title) {
+        var bgMap = { 'To Do':'bg-secondary','In Progress':'bg-primary','Blocked':'bg-danger','Done':'bg-success' };
+        var bg = bgMap[title] || 'bg-secondary';
+        var cards = (cols[title]||[]).map(kanbanCard).join('');
+        return '<div class="col-md-3"><div class="card bg-light border-0 h-100 shadow-sm">'
+          + '<div class="card-header ' + bg + ' text-white fw-bold text-center py-2 shadow-sm">'
+          +   title + ' <span class="badge bg-white text-dark rounded-pill ms-1">' + (cols[title]||[]).length + '</span>'
+          + '</div>'
+          + '<div class="card-body p-2 kanban-col" data-col="' + title + '" style="min-height:500px;">'
+          + cards + '</div></div></div>';
+      }
+
+      root.innerHTML = '<div class="d-flex justify-content-between align-items-center mb-3">'
+        + '<h2>📝 Issues <span class="badge bg-primary fs-6 align-middle ms-2">칸반</span></h2>'
+        + '<div class="d-flex gap-2">'
+        +   '<div class="btn-group shadow-sm">'
+        +     '<button class="btn btn-outline-secondary fw-bold" id="view-list-btn2">📋 목록</button>'
+        +     '<button class="btn btn-secondary active fw-bold">🗂️ 칸반</button>'
+        +   '</div>'
+        +   '<button class="btn btn-primary shadow-sm fw-bold" id="new-issue-btn2">+ 새 이슈</button>'
+        + '</div>'
+        + '</div>'
+        + '<div class="alert alert-info small py-2 mb-3 fw-bold border-info">💡 카드를 드래그하여 상태를 변경하세요.</div>'
+        + '<div class="row g-2">'
+        +   kanbanCol('To Do') + kanbanCol('In Progress') + kanbanCol('Blocked') + kanbanCol('Done')
+        + '</div>';
+
+      document.getElementById('view-list-btn2').addEventListener('click', function(){ renderIssues(root, 'list'); });
+      document.getElementById('new-issue-btn2').addEventListener('click', function(){ showIssueForm(); });
+
+      // 드래그&드롭
+      root.querySelectorAll('.kanban-card').forEach(function(card) {
+        card.addEventListener('click', function(){ viewIssueDetail(card.dataset.id); });
+        card.addEventListener('dragstart', function(ev){ ev.dataTransfer.setData('text', card.dataset.id); });
+        card.addEventListener('mouseover',  function(){ card.classList.add('border-primary'); });
+        card.addEventListener('mouseout',   function(){ card.classList.remove('border-primary'); });
+      });
+      root.querySelectorAll('.kanban-col').forEach(function(col) {
+        col.addEventListener('dragover', function(ev){ ev.preventDefault(); });
+        col.addEventListener('drop', function(ev){ ev.preventDefault(); dropIssue(ev.dataTransfer.getData('text'), col.dataset.col); });
+      });
+    }
+  }
+
+  function updateBulkToolbar() {
+    var checked = document.querySelectorAll('.issue-checkbox:checked');
+    var tb = document.getElementById('bulk-toolbar');
+    if (!tb) return;
+    if (checked.length > 0) {
+      tb.classList.remove('d-none'); tb.style.display = 'flex';
+      document.getElementById('bulk-count').innerText = checked.length + '개 선택됨';
+    } else {
+      tb.classList.add('d-none'); tb.style.display = '';
+    }
+  }
+
+  async function applyBulkStatus() {
+    var sel = document.getElementById('bulk-status-sel');
+    var newStatus = sel ? sel.value : '';
+    if (!newStatus) { alert('상태를 선택해 주세요.'); return; }
+    var checked = Array.from(document.querySelectorAll('.issue-checkbox:checked'));
+    if (checked.length === 0) return;
+    if (!confirm(checked.length + '개 이슈를 [' + newStatus + '] 상태로 변경하겠습니까?')) return;
+    var btn = document.getElementById('bulk-apply-btn');
+    btn.disabled = true; btn.innerText = '처리 중...';
+    var ids = checked.map(function(cb){ return cb.dataset.id; });
+    try {
+      await new Promise(function(resolve, reject){
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)
+          .bulkUpdateIssueStatus({ issueIds: ids, newStatus: newStatus, changerName: mySession.name || mySession.email });
+      });
+      ids.forEach(function(id) {
+        var issue = (globalData.issues||[]).find(function(i){ return i.issue_id === id; });
+        if (issue) issue.status = newStatus;
+      });
+      showToast('✅ ' + ids.length + '개 이슈 상태가 변경되었습니다.', 'success');
+      renderIssues(document.getElementById('app-root'), 'list');
+    } catch(err) { alert('오류: ' + err.message); btn.disabled = false; btn.innerText = '적용'; }
+  }
+
+  async function dropIssue(issueId, newStatus) {
+    var issue = (globalData.issues||[]).find(function(i){ return i.issue_id === issueId; });
+    if (!issue || issue.status === newStatus) return;
+    var oldStatus = issue.status;
+    issue.status  = newStatus;
+    renderIssues(document.getElementById('app-root'), 'kanban');
+    try {
+      await new Promise(function(resolve, reject){
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)
+          .updateIssueStatus({ issueId: issueId, newStatus: newStatus, changerName: mySession.name || mySession.email });
+      });
+      showToast('이슈 → [' + newStatus + '] 변경', 'success');
+      await initDashboard(false);
+    } catch(err) {
+      alert('상태 변경 실패: ' + err.message);
+      issue.status = oldStatus;
+      renderIssues(document.getElementById('app-root'), 'kanban');
+    }
+  }
+
+  // ─────────────────────────────────────────────
+  // 이슈 생성 폼 (템플릿 지원)
+  // ─────────────────────────────────────────────
+  var ISSUE_TEMPLATES = {
+    bug: {
+      type: 'Bug', priority: 'High',
+      title: '[BUG] ',
+      description: '### 현상\n(어떤 오류/버그가 발생했는지 설명하세요)\n\n### 재현 방법\n1. \n2. \n3. \n\n### 기대 동작\n\n### 실제 동작\n\n### 환경\n- HW: \n- SW 버전: \n- 재현율: '
+    },
+    feat: {
+      type: 'Request', priority: 'Medium',
+      title: '[FEAT] ',
+      description: '### 요청 배경\n(왜 이 기능이 필요한지 설명하세요)\n\n### 요청 내용\n\n### 기대 효과\n\n### 참고 자료'
+    },
+    task: {
+      type: 'Task', priority: 'Medium',
+      title: '',
+      description: '### 작업 목표\n\n### 작업 범위\n\n### 완료 조건 (Definition of Done)\n- [ ] \n- [ ] '
+    }
+  };
+
+  function showIssueForm(defaultProjectId, templateKey) {
+    defaultProjectId = defaultProjectId || '';
+    var tmpl = (templateKey && ISSUE_TEMPLATES[templateKey]) ? ISSUE_TEMPLATES[templateKey] : {};
+    var usedNums = new Set((globalData.issues||[]).map(function(i){ return parseInt((i.ref_number||'').replace('ISS-','')); }));
+    var nextNum = 100001; while(usedNums.has(nextNum)) nextNum++;
+    var autoRef  = 'ISS-' + nextNum;
+    var todayStr = new Date().toISOString().split('T')[0];
+
+    var pOptions = (globalData.projects||[])
+      .filter(function(p){ return ['active','hold'].indexOf((p.status||'').trim().toLowerCase()) !== -1; })
+      .map(function(p) {
+        var sel = p.project_id === defaultProjectId ? ' selected' : '';
+        return '<option value="' + p.project_id + '"' + sel + '>[' + (p.client_name||'-') + '] ' + p.project_name + '</option>';
+      }).join('');
+
+    var typeOpts = ['Task','Bug','Request'].map(function(v) {
+      var sel = (tmpl.type === v) ? ' selected' : '';
+      return '<option value="' + v + '"' + sel + '>' + v + '</option>';
+    }).join('');
+
+    var prioOpts = [['Critical','Critical (크리티컬)'],['High','High (높음)'],['Medium','Medium (보통)'],['Low','Low (낮음)']].map(function(o) {
+      var sel = ((tmpl.priority || 'Medium') === o[0]) ? ' selected' : '';
+      return '<option value="' + o[0] + '"' + sel + '>' + o[1] + '</option>';
+    }).join('');
+
+    // 스프린트 옵션
+    var sprintOpts = '<option value="">스프린트 미배정 (백로그)</option>'
+      + (globalData.sprints||[]).filter(function(s){ return s.status === 'Active' || s.status === 'Planned'; })
+        .map(function(s){ return '<option value="' + s.sprint_id + '">[' + s.status + '] ' + s.name + '</option>'; }).join('');
+
+    var tmplBanner = templateKey
+      ? '<div class="alert alert-info py-2 mb-3">📄 <strong>' + (templateKey === 'bug' ? '버그 리포트' : templateKey === 'feat' ? '기능 요청' : '일반 작업') + '</strong> 템플릿이 적용되었습니다.</div>'
+      : '';
+
+    document.getElementById('app-root').innerHTML = '<h2 class="mb-4">새 이슈 생성</h2>'
+      + tmplBanner
+      + '<div class="card shadow-sm mb-5 border-primary"><div class="card-body p-4">'
+      + '<div class="row mb-3">'
+      +   '<div class="col-md-2"><label class="form-label text-muted">이슈번호</label>'
+      +     '<input type="text" class="form-control bg-light fw-bold text-primary" id="if-ref" value="' + autoRef + '" readonly></div>'
+      +   '<div class="col-md-3"><label class="form-label fw-bold text-success">등록일</label>'
+      +     '<input type="date" class="form-control border-success" id="if-date" value="' + todayStr + '"></div>'
+      +   '<div class="col-md-7"><label class="form-label fw-bold">관련 프로젝트 <span class="text-danger">*</span></label>'
+      +     '<select class="form-select border-primary fw-bold" id="if-project">'
+      +       '<option value="">프로젝트 선택</option>' + pOptions
+      +     '</select></div>'
+      + '</div>'
+      + '<div class="mb-3"><label class="form-label fw-bold">이슈 제목 <span class="text-danger">*</span></label>'
+      +   '<input type="text" class="form-control fw-bold fs-5 border-primary" id="if-title" value="' + (tmpl.title||'') + '" placeholder="이슈의 핵심 내용을 요약해주세요."></div>'
+      + '<div class="row bg-light p-3 rounded border mb-3">'
+      +   '<div class="col-md-6 autocomplete-wrapper"><label class="form-label fw-bold text-success">담당자</label>'
+      +     '<div class="position-relative">'
+      +       '<input type="text" id="nif-as-in" class="form-control border-success mb-1" placeholder="이름 검색..." autocomplete="off"'
+      +         ' oninput="filterUsersEx(this.value,\'nif-as-dd\',\'nif-as-in\',\'nif-as-list\',false,\'as\')"'
+      +         ' onkeydown="handleKeydownEx(event,\'nif-as-in\',\'nif-as-list\',\'nif-as-dd\')">'
+      +       '<ul id="nif-as-dd" class="dropdown-menu w-100 autocomplete-dropdown shadow-sm" style="display:none;position:absolute;z-index:1000;max-height:150px;overflow-y:auto;"></ul>'
+      +       '<div id="nif-as-list" class="border rounded bg-white p-2 mt-1 d-flex flex-wrap align-items-center" style="min-height:42px;"></div>'
+      +     '</div>'
+      +   '</div>'
+      +   '<div class="col-md-6"><div class="row">'
+      +     '<div class="col-6"><label class="form-label fw-bold">유형</label>'
+      +       '<select class="form-select fw-bold" id="if-type">' + typeOpts + '</select></div>'
+      +     '<div class="col-6"><label class="form-label fw-bold">우선순위</label>'
+      +       '<select class="form-select fw-bold" id="if-priority">' + prioOpts + '</select></div>'
+      +   '</div></div>'
+      + '</div>'
+      + '<div class="row mb-3">'
+      +   '<div class="col-md-4"><label class="form-label fw-bold text-danger">목표일 <span class="text-danger">*</span></label>'
+      +     '<input type="date" class="form-control border-danger fw-bold" id="if-due"></div>'
+      +   '<div class="col-md-4"><label class="form-label fw-bold">스프린트 배정</label>'
+      +     '<select class="form-select" id="if-sprint">' + sprintOpts + '</select></div>'
+      +   '<div class="col-md-4"><label class="form-label fw-bold text-muted">스토리 포인트</label>'
+      +     '<input type="number" class="form-control" id="if-story-pts" min="1" max="40" placeholder="1~40 (Fibonacci 권장)"></div>'
+      + '</div>'
+      + '<div class="mb-3"><label class="form-label fw-bold">상세 내용</label>'
+      +   '<textarea class="form-control" id="if-desc" rows="8" placeholder="- 현상:\n- 재현 방법:">' + (tmpl.description||'') + '</textarea></div>'
+      + '<div class="d-flex justify-content-end gap-2 mt-4 pt-3 border-top">'
+      +   '<button type="button" class="btn btn-light" id="if-cancel">취소</button>'
+      +   '<button type="button" class="btn btn-primary btn-lg px-5 shadow-sm fw-bold" id="if-submit">이슈 등록</button>'
+      + '</div>'
+      + '</div></div>';
+
+    document.getElementById('if-cancel').addEventListener('click', function(){ renderIssues(document.getElementById('app-root'), 'list'); });
+    document.getElementById('if-submit').addEventListener('click', submitIssueNew);
+  }
+
+  async function submitIssueNew() {
+    var projectId = document.getElementById('if-project').value;
+    var title     = document.getElementById('if-title').value.trim();
+    var dueDate   = document.getElementById('if-due').value;
+    if (!projectId) { alert('프로젝트를 선택해 주세요.'); return; }
+    if (!title)     { alert('이슈 제목을 입력해 주세요.'); return; }
+    if (!dueDate)   { alert('목표일을 입력해 주세요.'); return; }
+
+    var btn = document.getElementById('if-submit');
+    btn.disabled = true; btn.innerText = '등록 중...';
+    var assignees = Array.from(document.getElementById('nif-as-list').children).map(function(s){ return s.getAttribute('data-name'); }).join(', ');
+    var refNum = document.getElementById('if-ref').value;
+    var payload = {
+      ref_number: refNum, created_at: document.getElementById('if-date').value,
+      project_id: projectId, title: title,
+      description: document.getElementById('if-desc').value,
+      type: document.getElementById('if-type').value,
+      priority: document.getElementById('if-priority').value,
+      status: 'To Do', assignees: assignees,
+      reporter: mySession.name || mySession.email,
+      due_date: dueDate,
+      sprint_id: document.getElementById('if-sprint').value || null,
+      story_points: parseInt(document.getElementById('if-story-pts').value) || 0,
+      root_cause: '', resolution: ''
+    };
+    try {
+      var res = await new Promise(function(resolve, reject){
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).createIssue(payload);
+      });
+      showToast('✅ 이슈가 등록되었습니다.', 'success');
+      await initDashboard(false);
+      viewIssueDetail(res.issueId);
+    } catch(err) { alert('오류: ' + err.message); btn.disabled=false; btn.innerText='이슈 등록'; }
+  }
+
+  // ─────────────────────────────────────────────
+  // 이슈 상세 보기
+  // ─────────────────────────────────────────────
+  function viewIssueDetail(issueId) {
+    var root = document.getElementById('app-root');
+    var i    = (globalData.issues||[]).find(function(x){ return x.issue_id === issueId; });
+    if (!i) { alert('이슈를 찾을 수 없습니다.'); renderIssues(root, 'list'); return; }
+
+    var p     = (globalData.projects||[]).find(function(prj){ return String(prj.project_id) === String(i.project_id); });
+    var pBg   = p ? 'bg-info text-dark' : 'bg-danger text-white';
+    var pName = p ? p.project_name : '🚨 프로젝트 미지정';
+    var canEdit = mySession.role === 'Admin' || mySession.role === '그룹장'
+      || mySession.name === i.reporter
+      || String(i.assignees||'').includes(mySession.name)
+      || (p && p.owner === mySession.name);
+
+    var bc = getIssueBadgeClass(i.status).split(' ')[0];
+
+    // 우선순위 표시
+    var prioDisp;
+    if      (i.priority === 'Critical') prioDisp = '<span class="badge bg-danger fs-6 shadow-sm">🚨 Critical</span>';
+    else if (i.priority === 'High')     prioDisp = '<span class="text-danger fw-bold">High</span>';
+    else                                prioDisp = '<span class="text-dark fw-bold">' + (i.priority||'Medium') + '</span>';
+
+    // 담당자
+    var assigneeArr = String(i.assignees||'').split(',').map(function(s){ return s.trim(); }).filter(Boolean);
+    var assigneeBadges = assigneeArr.length > 0
+      ? assigneeArr.map(function(a){ return '<span class="badge bg-success px-2 py-1 fs-6 shadow-sm me-1">' + formatPos(a) + '</span>'; }).join('')
+      : '<span class="text-muted">없음</span>';
+    var editAssignBadges = assigneeArr.map(function(a){
+      return '<span class="badge bg-success d-inline-flex align-items-center py-1 px-2 mb-1 me-1 shadow-sm" data-name="' + a + '">'
+        + formatPos(a) + ' <i class="ms-1 cursor-pointer fw-bold" onclick="this.parentElement.remove()">&times;</i></span>';
+    }).join('');
+
+    // 이슈 링크 (Blocks / Blocked-by)
+    var blocksByIds = i.blocks_issues || [];
+    var blockedByIds = i.blocked_by_issues || [];
+    function issueLinkBadge(linkedId, rel) {
+      var linked = (globalData.issues||[]).find(function(x){ return x.issue_id === linkedId; });
+      if (!linked) return '';
+      return '<div class="d-flex align-items-center gap-2 mb-1">'
+        +   '<span class="badge ' + (rel === 'blocks' ? 'bg-warning text-dark' : 'bg-danger') + ' me-1">'
+        +     (rel === 'blocks' ? '→ 차단함' : '← 차단됨') + '</span>'
+        +   '<a class="text-primary fw-bold cursor-pointer issue-link-nav" data-id="' + linkedId + '">'
+        +     (linked.ref_number||'') + ' ' + linked.title + '</a>'
+        + '</div>';
+    }
+    var linksHtml = (blocksByIds.length === 0 && blockedByIds.length === 0)
+      ? '<span class="text-muted small">링크된 이슈 없음</span>'
+      : blocksByIds.map(function(id){ return issueLinkBadge(id, 'blocks'); }).join('')
+        + blockedByIds.map(function(id){ return issueLinkBadge(id, 'blocked'); }).join('');
+
+    // 스프린트 배지
+    var sprintInfo = '';
+    if (i.sprint_id) {
+      var sp = (globalData.sprints||[]).find(function(s){ return s.sprint_id === i.sprint_id; });
+      if (sp) sprintInfo = '<span class="badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25">🏃 ' + sp.name + '</span>';
+    }
+
+    // 워크로그
+    var worklogs = (globalData.worklogs||[]).filter(function(w){ return String(w.issue_id) === String(issueId); })
+      .sort(function(a,b){ return new Date(b.logged_at) - new Date(a.logged_at); });
+    var totalMins = worklogs.reduce(function(acc, w){ return acc + (parseInt(w.minutes)||0); }, 0);
+    function fmtMins(m) { var h = Math.floor(m/60); var min = m%60; return (h > 0 ? h + 'h ' : '') + (min > 0 ? min + 'm' : (h > 0 ? '' : '0m')); }
+    var worklogRows = worklogs.map(function(w) {
+      return '<tr><td class="small">' + formatPos(w.worker) + '</td>'
+        +    '<td class="small text-muted">' + formatDateOnly(w.logged_at) + '</td>'
+        +    '<td class="small fw-bold text-primary">' + fmtMins(parseInt(w.minutes)||0) + '</td>'
+        +    '<td class="small text-muted">' + (w.note||'') + '</td></tr>';
+    }).join('');
+    var storyPtsBadge = i.story_points ? '<span class="badge bg-info text-dark border ms-2">SP: ' + i.story_points + '</span>' : '';
+
+    // 파일
+    var iFiles = (globalData.issueFiles||[]).filter(function(f){ return String(f.issue_id) === String(issueId); })
+      .sort(function(a,b){ return new Date(b.uploaded_at) - new Date(a.uploaded_at); });
+    var filesHtml = iFiles.map(function(f) {
+      var dlUrl = f.file_url || '';
+      var m = dlUrl.match(/\/file\/d\/([a-zA-Z0-9_-]+)/);
+      if (m && m[1]) dlUrl = 'https://drive.google.com/uc?export=download&id=' + m[1];
+      var delBtn = canEdit ? '<button class="btn btn-sm btn-outline-danger py-0 px-2 del-issue-file-btn" data-file-id="' + f.file_id + '" data-issue-id="' + issueId + '">🗑️</button>' : '';
+      return '<tr>'
+        + '<td><a href="' + f.file_url + '" target="_blank" class="fw-bold text-decoration-none text-truncate d-inline-block" style="max-width:250px;">📎 ' + f.file_name + '</a></td>'
+        + '<td class="text-muted small">' + formatPos(f.uploader_name) + '</td>'
+        + '<td class="text-muted small">' + formatDateLocale(f.uploaded_at) + '</td>'
+        + '<td class="text-end"><a href="' + dlUrl + '" target="_blank" class="btn btn-sm btn-outline-primary py-0 px-2">⬇️</a> ' + delBtn + '</td>'
+        + '</tr>';
+    }).join('');
+
+    // 댓글
+    var iComments = (globalData.comments||[]).filter(function(c){ return String(c.issue_id) === String(issueId); })
+      .sort(function(a,b){ return new Date(a.created_at) - new Date(b.created_at); });
+    var commentsHtml = iComments.map(function(c) {
+      // @멘션 하이라이트
+      var content = (c.content||'').replace(/@(\S+)/g, '<span class="badge bg-primary bg-opacity-25 text-primary fw-bold">@$1</span>');
+      return '<div class="mb-3 bg-white p-3 rounded border border-secondary border-opacity-25 shadow-sm">'
+        + '<div class="d-flex justify-content-between mb-2 pb-2 border-bottom border-secondary-subtle">'
+        +   '<span class="fw-bold text-primary">💬 ' + formatPos(c.writer) + '</span>'
+        +   '<span class="text-muted small">' + formatDateLocale(c.created_at) + '</span>'
+        + '</div>'
+        + '<div class="fs-6 text-dark" style="white-space:pre-wrap;">' + content + '</div>'
+        + '</div>';
+    }).join('');
+
+    // 지식 자산
+    var knowledgeHtml = '';
+    if (i.root_cause || i.resolution) {
+      knowledgeHtml = '<div class="mt-4 pt-3 border-top border-primary border-opacity-25">'
+        + '<h6 class="fw-bold text-primary mb-3">💡 이슈 지식 자산</h6>'
+        + '<div class="row">'
+        +   '<div class="col-md-6 mb-3"><strong class="text-danger small d-block mb-1">🔍 발생 원인</strong>'
+        +     '<div class="bg-danger bg-opacity-10 p-3 rounded border border-danger border-opacity-25" style="white-space:pre-wrap;min-height:80px;">'
+        +       (i.root_cause || '<span class="text-black-50">미파악</span>') + '</div></div>'
+        +   '<div class="col-md-6 mb-3"><strong class="text-success small d-block mb-1">✅ 해결 방법</strong>'
+        +     '<div class="bg-success bg-opacity-10 p-3 rounded border border-success border-opacity-25" style="white-space:pre-wrap;min-height:80px;">'
+        +       (i.resolution || '<span class="text-black-50">미등록</span>') + '</div></div>'
+        + '</div></div>';
+    }
+
+    // 수정 폼 옵션
+    var pOptions = (globalData.projects||[])
+      .filter(function(prj){ return ['active','hold'].indexOf((prj.status||'').trim().toLowerCase()) !== -1; })
+      .map(function(prj) {
+        var sel = prj.project_id === i.project_id ? ' selected' : '';
+        return '<option value="' + prj.project_id + '"' + sel + '>[' + (prj.client_name||'-') + '] ' + prj.project_name + '</option>';
+      }).join('');
+    var statusOpts = [['To Do','To Do'],['In Progress','In Progress'],['Blocked','Blocked'],['Done','Done'],['Closed','Closed']].map(function(o) {
+      return '<option value="' + o[0] + '"' + (i.status === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+    }).join('');
+    var typeOpts2 = ['Task','Bug','Request'].map(function(v) {
+      return '<option value="' + v + '"' + (i.type === v ? ' selected' : '') + '>' + v + '</option>';
+    }).join('');
+    var prioOpts2 = [['Critical','Critical (크리티컬)'],['High','High'],['Medium','Medium'],['Low','Low']].map(function(o) {
+      return '<option value="' + o[0] + '"' + (i.priority === o[0] ? ' selected' : '') + '>' + o[1] + '</option>';
+    }).join('');
+    var sprintOpts2 = '<option value="">스프린트 미배정</option>'
+      + (globalData.sprints||[]).filter(function(s){ return s.status === 'Active' || s.status === 'Planned'; })
+        .map(function(s) {
+          var sel = s.sprint_id === i.sprint_id ? ' selected' : '';
+          return '<option value="' + s.sprint_id + '"' + sel + '>[' + s.status + '] ' + s.name + '</option>';
+        }).join('');
+
+    // 이슈 링크 추가 옵션
+    var linkableIssues = (globalData.issues||[]).filter(function(x){ return x.issue_id !== issueId; });
+    var linkOpts = linkableIssues.map(function(x) {
+      return '<option value="' + x.issue_id + '">' + (x.ref_number||'') + ' ' + x.title + '</option>';
+    }).join('');
+
+    var editBtnsHtml = canEdit
+      ? '<button class="btn btn-sm btn-outline-primary fw-bold shadow-sm me-1" id="issue-edit-btn">✏️ 수정</button>'
+        + '<button class="btn btn-sm btn-outline-danger fw-bold shadow-sm" id="issue-del-btn">🗑️ 삭제</button>'
+      : '';
+
+    root.innerHTML = '<div class="mb-3 d-flex gap-2">'
+      +   '<button class="btn btn-sm btn-outline-secondary fw-bold" id="back-to-issues">← 이슈 목록</button>'
+      +   (i.project_id ? '<button class="btn btn-sm btn-outline-secondary ms-2 fw-bold" id="go-to-project">📂 소속 프로젝트</button>' : '')
+      + '</div>'
+      + '<div class="row">'
+      +   '<div class="col-md-8">'
+
+      // 메인 카드
+      +     '<div class="card shadow-sm mb-4 border-' + bc + '">'
+      +       '<div class="card-header bg-white py-3 d-flex justify-content-between align-items-start border-bottom">'
+      +         '<div>'
+      +           '<div class="mb-2">'
+      +             '<span class="badge ' + pBg + ' shadow-sm me-2 fs-6 px-2">' + pName + '</span>'
+      +             '<span class="text-primary fw-bold">' + (i.ref_number||'') + '</span>'
+      +             storyPtsBadge + ' ' + sprintInfo
+      +           '</div>'
+      +           '<h4 class="mb-2 fw-bold text-dark">'
+      +             (i.priority === 'Critical' ? '<span class="badge bg-danger me-2">🚨 크리티컬</span>' : '')
+      +             i.title
+      +           '</h4>'
+      +           '<div class="text-muted small d-flex flex-wrap gap-3 align-items-center">'
+      +             '<span><strong class="text-dark">상태:</strong> <span class="badge bg-' + bc + ' text-white fs-6 shadow-sm">' + i.status + '</span></span>'
+      +             '<span><strong class="text-dark">유형:</strong> <span class="badge bg-light text-dark border">' + (i.type||'-') + '</span></span>'
+      +             '<span><strong class="text-dark">우선순위:</strong> ' + prioDisp + '</span>'
+      +             '<span><strong class="text-dark">작성자:</strong> ' + formatPos(i.reporter) + '</span>'
+      +             '<span><strong class="text-dark">목표일:</strong> ' + formatDateOnly(i.due_date) + ' ' + getDdayBadge(i.due_date, i.status) + '</span>'
+      +           '</div>'
+      +         '</div>'
+      +         '<div>' + editBtnsHtml + '</div>'
+      +       '</div>'
+      +       '<div class="card-body bg-light">'
+      +         '<div id="issue-read-mode">'
+      +           '<div class="mb-4 pb-3 border-bottom"><small class="text-success fw-bold d-block mb-2 fs-6">👥 담당자</small>'
+      +             '<div>' + assigneeBadges + '</div></div>'
+      +           '<div class="mb-4"><small class="text-muted fw-bold d-block mb-2 fs-6">📄 상세 내용</small>'
+      +             '<div class="bg-white p-4 border rounded shadow-sm fs-6" style="white-space:pre-wrap;line-height:1.7;">'
+      +               (i.description || '<span class="text-black-50">내용이 없습니다.</span>') + '</div></div>'
+      +           knowledgeHtml
+
+      // 이슈 링크 섹션
+      +           '<div class="mb-3 pb-3 border-top pt-3">'
+      +             '<div class="d-flex justify-content-between align-items-center mb-2">'
+      +               '<small class="fw-bold text-muted fs-6">🔗 이슈 링크</small>'
+      +               (canEdit ? '<button class="btn btn-sm btn-outline-secondary py-0" id="add-link-toggle">+ 링크 추가</button>' : '')
+      +             '</div>'
+      +             '<div id="issue-links-display">' + linksHtml + '</div>'
+      +             '<div id="add-link-form" class="mt-2 d-none">'
+      +               '<div class="d-flex gap-2">'
+      +                 '<select class="form-select form-select-sm" id="link-type-sel">'
+      +                   '<option value="blocks">→ 이 이슈가 차단함 (Blocks)</option>'
+      +                   '<option value="blocked_by">← 이 이슈가 차단됨 (Blocked-by)</option>'
+      +                 '</select>'
+      +                 '<select class="form-select form-select-sm" id="link-target-sel">'
+      +                   '<option value="">이슈 선택...</option>' + linkOpts
+      +                 '</select>'
+      +                 '<button class="btn btn-sm btn-primary fw-bold text-nowrap" id="link-add-btn">연결</button>'
+      +               '</div>'
+      +             '</div>'
+      +           '</div>'
+      +         '</div>'
+
+      // 수정 폼
+      +         '<div id="issue-edit-mode" style="display:none;" class="bg-white p-4 border border-primary rounded shadow-sm">'
+      +           '<h6 class="fw-bold text-primary mb-3">🛠️ 이슈 정보 수정</h6>'
+      +           '<div class="mb-3 p-3 border border-danger rounded bg-light">'
+      +             '<label class="form-label text-danger fw-bold">소속 프로젝트</label>'
+      +             '<select class="form-select form-select-sm fw-bold border-danger" id="ef-project">'
+      +               '<option value="">프로젝트 선택</option>' + pOptions
+      +             '</select>'
+      +           '</div>'
+      +           '<div class="mb-3"><label class="form-label small text-muted fw-bold">이슈 제목</label>'
+      +             '<input type="text" class="form-control fw-bold border-primary" id="ef-title" value="' + i.title + '"></div>'
+      +           '<div class="row mb-3">'
+      +             '<div class="col-md-3"><label class="form-label small text-muted fw-bold">상태</label>'
+      +               '<select class="form-select fw-bold" id="ef-status">' + statusOpts + '</select></div>'
+      +             '<div class="col-md-5 autocomplete-wrapper"><label class="form-label small text-success fw-bold">담당자</label>'
+      +               '<div class="position-relative">'
+      +                 '<input type="text" id="eif-as-in" class="form-control border-success mb-1" placeholder="이름 검색..." autocomplete="off"'
+      +                   ' oninput="filterUsersEx(this.value,\'eif-as-dd\',\'eif-as-in\',\'eif-as-list\',false,\'as\')"'
+      +                   ' onkeydown="handleKeydownEx(event,\'eif-as-in\',\'eif-as-list\',\'eif-as-dd\')">'
+      +                 '<ul id="eif-as-dd" class="dropdown-menu w-100 autocomplete-dropdown shadow-sm" style="display:none;position:absolute;z-index:1000;"></ul>'
+      +                 '<div id="eif-as-list" class="border rounded bg-white p-2 mt-1 d-flex flex-wrap align-items-center" style="min-height:42px;">' + editAssignBadges + '</div>'
+      +               '</div></div>'
+      +             '<div class="col-md-4"><label class="form-label small text-danger fw-bold">목표일</label>'
+      +               '<input type="date" class="form-control border-danger fw-bold" id="ef-due" value="' + formatDateOnly(i.due_date) + '"></div>'
+      +           '</div>'
+      +           '<div class="row mb-3">'
+      +             '<div class="col-md-4"><label class="form-label small text-muted fw-bold">유형</label>'
+      +               '<select class="form-select fw-bold" id="ef-type">' + typeOpts2 + '</select></div>'
+      +             '<div class="col-md-4"><label class="form-label small text-muted fw-bold">우선순위</label>'
+      +               '<select class="form-select fw-bold" id="ef-priority">' + prioOpts2 + '</select></div>'
+      +             '<div class="col-md-4"><label class="form-label small text-muted fw-bold">스프린트</label>'
+      +               '<select class="form-select" id="ef-sprint">' + sprintOpts2 + '</select></div>'
+      +           '</div>'
+      +           '<div class="row mb-3">'
+      +             '<div class="col-md-4"><label class="form-label small text-muted fw-bold">스토리 포인트</label>'
+      +               '<input type="number" class="form-control" id="ef-story-pts" min="1" max="40" value="' + (i.story_points||'') + '"></div>'
+      +           '</div>'
+      +           '<div class="mb-4"><label class="form-label small text-muted fw-bold">상세 내용</label>'
+      +             '<textarea class="form-control" id="ef-desc" rows="6">' + (i.description||'') + '</textarea></div>'
+      +           '<div class="p-3 bg-light rounded border mb-4">'
+      +             '<h6 class="fw-bold text-dark mb-3">💡 지식 자산</h6>'
+      +             '<div class="mb-3"><label class="form-label fw-bold text-danger">🔍 발생 원인</label>'
+      +               '<textarea class="form-control border-danger" id="ef-root-cause" rows="3">' + (i.root_cause||'') + '</textarea></div>'
+      +             '<div><label class="form-label fw-bold text-success">✅ 해결 방법</label>'
+      +               '<textarea class="form-control border-success" id="ef-resolution" rows="3">' + (i.resolution||'') + '</textarea></div>'
+      +           '</div>'
+      +           '<div class="text-end border-top pt-3">'
+      +             '<button type="button" class="btn btn-secondary me-2 fw-bold" id="ef-cancel">취소</button>'
+      +             '<button type="button" class="btn btn-primary fw-bold px-4" id="ef-submit">저장</button>'
+      +           '</div>'
+      +         '</div>'
+      +       '</div>'
+      +     '</div>'
+
+      // 워크로그 카드
+      +     '<div class="card shadow-sm mb-4 border-0">'
+      +       '<div class="card-header bg-white fw-bold d-flex justify-content-between align-items-center border-bottom">'
+      +         '<span>⏱️ 워크로그 <span class="badge bg-info text-dark ms-2">총 ' + fmtMins(totalMins) + '</span></span>'
+      +         '<span class="badge bg-secondary">' + worklogs.length + '건</span>'
+      +       '</div>'
+      +       '<div class="card-body p-0">'
+      +         '<table class="table table-sm mb-0"><thead class="table-light"><tr>'
+      +           '<th>작업자</th><th>날짜</th><th>시간</th><th>내용</th>'
+      +         '</tr></thead>'
+      +         '<tbody>' + (worklogRows || '<tr><td colspan="4" class="text-center py-3 text-muted">워크로그가 없습니다.</td></tr>') + '</tbody>'
+      +       '</table>'
+      +       '</div>'
+      +       '<div class="card-footer bg-light">'
+      +         '<div class="d-flex gap-2 align-items-center">'
+      +           '<input type="number" class="form-control form-control-sm" id="wl-hours" min="0" max="99" placeholder="시간" style="width:80px;">'
+      +           '<input type="number" class="form-control form-control-sm" id="wl-mins" min="0" max="59" placeholder="분" style="width:80px;">'
+      +           '<input type="text" class="form-control form-control-sm" id="wl-note" placeholder="작업 내용...">'
+      +           '<button class="btn btn-sm btn-secondary fw-bold text-nowrap" id="wl-submit-btn">⏱️ 기록</button>'
+      +         '</div>'
+      +       '</div>'
+      +     '</div>'
+
+      // 파일 카드
+      +     '<div class="card shadow-sm mb-4 border-0">'
+      +       '<div class="card-header bg-white fw-bold d-flex justify-content-between align-items-center border-bottom">'
+      +         '<span>📎 첨부 파일</span><span class="badge bg-secondary">' + iFiles.length + '건</span>'
+      +       '</div>'
+      +       '<div class="card-body p-0"><table class="table table-hover mb-0 align-middle"><thead class="table-light"><tr>'
+      +         '<th>파일명</th><th>업로더</th><th>날짜</th><th class="text-end">관리</th>'
+      +       '</tr></thead>'
+      +       '<tbody>' + (filesHtml || '<tr><td colspan="4" class="text-center py-3 text-muted">첨부 파일이 없습니다.</td></tr>') + '</tbody>'
+      +       '</table></div>'
+      +       '<div class="card-footer bg-light">'
+      +         '<div class="input-group input-group-sm">'
+      +           '<input type="file" class="form-control border-secondary" id="issue-file-upload">'
+      +           '<button class="btn btn-secondary fw-bold shadow-sm" type="button" id="file-upload-btn">📤 첨부</button>'
+      +         '</div>'
+      +       '</div>'
+      +     '</div>'
+      +   '</div>'
+
+      // 댓글 패널
+      +   '<div class="col-md-4">'
+      +     '<div class="card shadow-sm border-0 bg-light border border-primary border-opacity-25">'
+      +       '<div class="card-header bg-primary bg-opacity-10 border-bottom border-primary border-opacity-25 py-3">'
+      +         '<h6 class="fw-bold mb-0 text-primary">💬 소통 <span class="badge bg-primary ms-1">' + iComments.length + '</span></h6>'
+      +         '<small class="text-muted">@이름 으로 멘션</small>'
+      +       '</div>'
+      +       '<div class="card-body p-3">'
+      +         '<div class="pe-2 mb-3" id="comments-list" style="max-height:500px;overflow-y:auto;">'
+      +           (commentsHtml || '<div class="text-center text-muted py-4">아직 댓글이 없습니다.</div>')
+      +         '</div>'
+      +         '<div class="mt-auto">'
+      +           '<textarea class="form-control border-primary mb-2 shadow-sm" rows="3" id="comment-input" placeholder="@이름 으로 멘션 가능..." style="resize:vertical;"></textarea>'
+      +           '<button class="btn btn-primary btn-sm fw-bold px-4 shadow-sm w-100 py-2" id="comment-submit-btn">댓글 등록</button>'
+      +         '</div>'
+      +       '</div>'
+      +     '</div>'
+      +   '</div>'
+      + '</div>';
+
+    // ── 이벤트 바인딩 ──
+    var backBtn = document.getElementById('back-to-issues');
+    if (backBtn) backBtn.addEventListener('click', function(){ renderIssues(root, 'list'); });
+
+    var goProjBtn = document.getElementById('go-to-project');
+    if (goProjBtn) goProjBtn.addEventListener('click', function(){ viewProjectDetail(i.project_id); });
+
+    var editBtn = document.getElementById('issue-edit-btn');
+    if (editBtn) editBtn.addEventListener('click', function(){ toggleIssueEditMode(true); });
+
+    var delBtn = document.getElementById('issue-del-btn');
+    if (delBtn) delBtn.addEventListener('click', function(){ deleteIssueHandler(issueId); });
+
+    var efCancel = document.getElementById('ef-cancel');
+    if (efCancel) efCancel.addEventListener('click', function(){ toggleIssueEditMode(false); });
+
+    var efSubmit = document.getElementById('ef-submit');
+    if (efSubmit) efSubmit.addEventListener('click', function(){ submitIssueUpdate(issueId); });
+
+    // 이슈 링크
+    var linkToggle = document.getElementById('add-link-toggle');
+    if (linkToggle) linkToggle.addEventListener('click', function(){
+      var f = document.getElementById('add-link-form');
+      f.classList.toggle('d-none');
+    });
+    var linkAddBtn = document.getElementById('link-add-btn');
+    if (linkAddBtn) linkAddBtn.addEventListener('click', function(){ addIssueLink(issueId); });
+
+    // 이슈 링크 탐색
+    root.querySelectorAll('.issue-link-nav').forEach(function(el) {
+      el.addEventListener('click', function(){ viewIssueDetail(el.dataset.id); });
+    });
+
+    // 워크로그
+    var wlBtn = document.getElementById('wl-submit-btn');
+    if (wlBtn) wlBtn.addEventListener('click', function(){ submitWorklog(issueId); });
+
+    // 파일
+    var fileUpBtn = document.getElementById('file-upload-btn');
+    if (fileUpBtn) fileUpBtn.addEventListener('click', function(){ handleIssueFileUpload(issueId); });
+
+    root.querySelectorAll('.del-issue-file-btn').forEach(function(btn) {
+      btn.addEventListener('click', function(){ deleteIssueFileHandler(btn.dataset.fileId, btn.dataset.issueId); });
+    });
+
+    // 댓글
+    var commentBtn = document.getElementById('comment-submit-btn');
+    if (commentBtn) commentBtn.addEventListener('click', function(){ submitIssueComment(issueId); });
+  }
+
+  function toggleIssueEditMode(isEdit) {
+    var readEl = document.getElementById('issue-read-mode');
+    var editEl = document.getElementById('issue-edit-mode');
+    if (readEl) readEl.style.display = isEdit ? 'none' : 'block';
+    if (editEl) editEl.style.display = isEdit ? 'block' : 'none';
+  }
+
+  async function submitIssueUpdate(issueId) {
+    var projectId = document.getElementById('ef-project').value;
+    var title     = document.getElementById('ef-title').value.trim();
+    if (!projectId) { alert('소속 프로젝트를 선택해 주세요.'); return; }
+    if (!title)     { alert('이슈 제목을 입력해 주세요.'); return; }
+    var btn = document.getElementById('ef-submit');
+    btn.disabled = true; btn.innerText = '저장 중...';
+    var assignees = Array.from(document.getElementById('eif-as-list').children).map(function(s){ return s.getAttribute('data-name'); }).join(', ');
+    var payload = {
+      issueId: issueId, project_id: projectId, title: title,
+      status:      document.getElementById('ef-status').value,
+      assignees:   assignees,
+      due_date:    document.getElementById('ef-due').value,
+      type:        document.getElementById('ef-type').value,
+      priority:    document.getElementById('ef-priority').value,
+      description: document.getElementById('ef-desc').value,
+      root_cause:  document.getElementById('ef-root-cause').value,
+      resolution:  document.getElementById('ef-resolution').value,
+      sprint_id:   document.getElementById('ef-sprint').value || null,
+      story_points: parseInt(document.getElementById('ef-story-pts').value) || 0,
+      changerName: mySession.name || mySession.email
+    };
+    try {
+      await new Promise(function(resolve, reject){
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).updateIssue(payload);
+      });
+      var idx = (globalData.issues||[]).findIndex(function(x){ return x.issue_id === issueId; });
+      if (idx !== -1) Object.assign(globalData.issues[idx], payload);
+      showToast('✅ 저장되었습니다.', 'success');
+      await initDashboard(false);
+      viewIssueDetail(issueId);
+    } catch(err) { alert('수정 실패: ' + err.message); btn.disabled=false; btn.innerText='저장'; }
+  }
+
+  async function deleteIssueHandler(issueId) {
+    if (!confirm('이 이슈를 삭제하겠습니까?\n(복구 불가)')) return;
+    try {
+      await new Promise(function(resolve, reject){
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).deleteIssue({ issueId: issueId });
+      });
+      globalData.issues = (globalData.issues||[]).filter(function(i){ return i.issue_id !== issueId; });
+      showToast('🗑️ 삭제되었습니다.', 'secondary');
+      await initDashboard(false);
+      renderIssues(document.getElementById('app-root'), 'list');
+    } catch(e) { alert('삭제 실패: ' + e.message); }
+  }
+
+  // ─────────────────────────────────────────────
+  // 이슈 링크 (Blocks / Blocked-by)
+  // ─────────────────────────────────────────────
+  async function addIssueLink(issueId) {
+    var linkType  = document.getElementById('link-type-sel').value;
+    var targetId  = document.getElementById('link-target-sel').value;
+    if (!targetId) { alert('연결할 이슈를 선택해 주세요.'); return; }
+    try {
+      await new Promise(function(resolve, reject){
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject)
+          .addIssueLink({ issueId: issueId, linkType: linkType, targetId: targetId });
+      });
+      var issue = (globalData.issues||[]).find(function(i){ return i.issue_id === issueId; });
+      if (issue) {
+        if (linkType === 'blocks') {
+          if (!issue.blocks_issues) issue.blocks_issues = [];
+          if (!issue.blocks_issues.includes(targetId)) issue.blocks_issues.push(targetId);
+        } else {
+          if (!issue.blocked_by_issues) issue.blocked_by_issues = [];
+          if (!issue.blocked_by_issues.includes(targetId)) issue.blocked_by_issues.push(targetId);
+        }
+      }
+      showToast('🔗 이슈가 연결되었습니다.', 'success');
+      viewIssueDetail(issueId);
+    } catch(err) { alert('오류: ' + err.message); }
+  }
+
+  // ─────────────────────────────────────────────
+  // 워크로그 등록
+  // ─────────────────────────────────────────────
+  async function submitWorklog(issueId) {
+    var hours = parseInt(document.getElementById('wl-hours').value) || 0;
+    var mins  = parseInt(document.getElementById('wl-mins').value)  || 0;
+    var note  = document.getElementById('wl-note').value.trim();
+    var totalMins = hours * 60 + mins;
+    if (totalMins <= 0) { alert('시간을 입력해 주세요.'); return; }
+    var btn = document.getElementById('wl-submit-btn');
+    btn.disabled = true; btn.innerText = '기록 중...';
+    var iss = (globalData.issues||[]).find(function(x){ return x.issue_id === issueId; });
+    var payload = {
+      issue_id: issueId, project_id: iss ? iss.project_id : '',
+      worker: mySession.name || mySession.email,
+      minutes: totalMins, note: note,
+      logged_at: new Date().toISOString().split('T')[0]
+    };
+    try {
+      var res = await new Promise(function(resolve, reject){
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).addWorklog(payload);
+      });
+      if (!globalData.worklogs) globalData.worklogs = [];
+      globalData.worklogs.unshift(Object.assign({ worklog_id: res.worklogId || ('WL-'+Date.now()) }, payload));
+      showToast('⏱️ 워크로그가 기록되었습니다 (' + (hours>0?hours+'h ':'') + mins + 'm).', 'success');
+      viewIssueDetail(issueId);
+    } catch(err) { alert('오류: ' + err.message); btn.disabled=false; btn.innerText='⏱️ 기록'; }
+  }
+
+  // ─────────────────────────────────────────────
+  // 댓글 (@멘션 알림 포함)
+  // ─────────────────────────────────────────────
+  async function submitIssueComment(issueId) {
+    var inputEl = document.getElementById('comment-input');
+    var content = inputEl ? inputEl.value.trim() : '';
+    if (!content) { alert('댓글 내용을 입력해 주세요.'); return; }
+    var btn = document.getElementById('comment-submit-btn');
+    btn.disabled = true; btn.innerText = '등록 중...';
+    var iss = (globalData.issues||[]).find(function(x){ return x.issue_id === issueId; });
+    if (iss && !iss.project_id) { alert('소속 프로젝트를 먼저 지정해 주세요.'); btn.disabled=false; btn.innerText='댓글 등록'; return; }
+
+    // @멘션 추출
+    var mentions = [];
+    var mentionMatches = content.match(/@(\S+)/g);
+    if (mentionMatches) {
+      mentionMatches.forEach(function(m) {
+        var name = m.replace('@','');
+        var user = (globalData.users||[]).find(function(u){ return u.name === name; });
+        if (user) mentions.push(user.email);
+      });
+    }
+
+    var payload = {
+      issue_id: issueId, project_id: iss ? iss.project_id : '',
+      writer: mySession.name || mySession.email,
+      content: content, mentions: mentions
+    };
+    try {
+      var res = await new Promise(function(resolve, reject){
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).addComment(payload);
+      });
+      if (!globalData.comments) globalData.comments = [];
+      globalData.comments.push(Object.assign({ comment_id: res.commentId, created_at: new Date().toISOString() }, payload));
+      if (mentions.length > 0) {
+        showToast('💬 댓글 등록 + ' + mentions.length + '명 멘션 알림 발송', 'success');
+      } else {
+        showToast('💬 댓글이 등록되었습니다.', 'success');
+      }
+      await initDashboard(false);
+      viewIssueDetail(issueId);
+    } catch(err) { alert('오류: ' + err.message); btn.disabled=false; btn.innerText='댓글 등록'; }
+  }
+
+  // ─────────────────────────────────────────────
+  // 파일 업로드 / 삭제
+  // ─────────────────────────────────────────────
+  async function handleIssueFileUpload(issueId) {
+    var iss       = (globalData.issues||[]).find(function(x){ return x.issue_id === issueId; });
+    var fileInput = document.getElementById('issue-file-upload');
+    var file      = fileInput ? fileInput.files[0] : null;
+    if (!file) { alert('파일을 선택해 주세요.'); return; }
+    var btn = document.getElementById('file-upload-btn');
+    btn.disabled = true; btn.innerText = '업로드 중...';
+    var reader = new FileReader();
+    reader.onload = async function(ev) {
+      try {
+        var res = await new Promise(function(resolve, reject){
+          google.script.run
+            .withSuccessHandler(function(r){ if(r && r.success) resolve(r); else reject(new Error(r?r.msg:'에러')); })
+            .withFailureHandler(reject)
+            .uploadIssueFile({ issueId: issueId, projectId: iss ? iss.project_id : '', fileName: file.name, mimeType: file.type, base64Data: ev.target.result.split(',')[1], uploaderName: mySession.name || mySession.email });
+        });
+        if (!globalData.issueFiles) globalData.issueFiles = [];
+        globalData.issueFiles.unshift({ file_id: 'IFILE-'+Date.now(), issue_id: issueId, file_name: file.name, file_url: res.fileUrl, uploader_name: mySession.name||mySession.email, uploaded_at: new Date().toISOString() });
+        showToast('✅ 파일이 첨부되었습니다.', 'success');
+        await initDashboard(false);
+        viewIssueDetail(issueId);
+      } catch(err) { alert('업로드 실패: ' + err.message); btn.disabled=false; btn.innerText='📤 첨부'; }
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function deleteIssueFileHandler(fileId, issueId) {
+    if (!confirm('첨부파일을 삭제하겠습니까?')) return;
+    try {
+      await new Promise(function(resolve, reject){
+        google.script.run.withSuccessHandler(resolve).withFailureHandler(reject).deleteIssueFile({ file_id: fileId });
+      });
+      globalData.issueFiles = (globalData.issueFiles||[]).filter(function(f){ return f.file_id !== fileId; });
+      showToast('🗑️ 파일이 삭제되었습니다.', 'secondary');
+      viewIssueDetail(issueId);
+    } catch(e) { alert('삭제 오류: ' + e.message); }
+  }
+
+  // drag/drop legacy aliases (used by older callers)
+  function allowDrop(ev) { ev.preventDefault(); }
+  function drag(ev)      { ev.dataTransfer.setData('text', ev.currentTarget.dataset.id); }
+  function drop(ev, newStatus) { ev.preventDefault(); dropIssue(ev.dataTransfer.getData('text'), newStatus); }
+</script>

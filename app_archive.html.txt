@@ -1,0 +1,92 @@
+<script>
+  // ============================================================================
+  // [신규] 📚 All Projects & Issues 모듈 (신규 항목 완벽 연동)
+  // ============================================================================
+  function renderArchive(root, subTab = 'projects') {
+    root.innerHTML = `
+      <div class="d-flex justify-content-between align-items-center mb-4">
+        <h2>📚 All Projects & Issues <span class="badge bg-warning text-dark align-middle fs-6 ms-2 shadow-sm">읽기 전용 지식 아카이브</span></h2>
+      </div>
+      <ul class="nav nav-tabs mb-4">
+        <li class="nav-item"><a class="nav-link cursor-pointer fw-bold ${subTab==='projects'?'active text-primary':'text-secondary'}" onclick="renderArchive(document.getElementById('app-root'), 'projects')">📁 전사 프로젝트 (${globalData.projects.length})</a></li>
+        <li class="nav-item"><a class="nav-link cursor-pointer fw-bold ${subTab==='issues'?'active text-primary':'text-secondary'}" onclick="renderArchive(document.getElementById('app-root'), 'issues')">📝 전사 이슈 지식 (${globalData.issues.length})</a></li>
+      </ul>
+      <div id="archive-content-area"></div>
+    `;
+
+    const contentArea = document.getElementById('archive-content-area');
+
+    if (subTab === 'projects') {
+      const rows = globalData.projects.sort((a,b) => new Date(b.created_at) - new Date(a.created_at)).map(p => `
+        <tr class="cursor-pointer align-middle" onclick="viewArchiveDetail('project', '${p.project_id}')" onmouseover="this.style.backgroundColor='#f8f9fa'" onmouseout="this.style.backgroundColor=''">
+          <td class="text-center"><span class="badge bg-dark">${p.ref_number || '-'}</span></td>
+          <td><span class="badge bg-info text-dark mb-1">${p.client_name || '-'}</span> <span class="badge bg-secondary border">${p.category || '미분류'}</span><br><strong class="fs-6">${p.project_name}</strong></td>
+          <td>${formatPos(p.owner) || '-'}</td>
+          <td class="text-center"><span class="badge bg-${getIssueBadgeClass(p.status).split(' ')[0]} shadow-sm text-white">${p.status}</span></td>
+          <td class="text-center text-primary fw-bold">${p.progress || 0}%</td>
+        </tr>`).join('');
+      contentArea.innerHTML = `<div class="card shadow-sm border-0"><div class="card-body p-0"><table class="table table-hover mb-0"><thead class="table-light text-center"><tr><th style="width:120px;">관리번호</th><th class="text-start">고객사 / 프로젝트명</th><th style="width:150px;">책임자(PM)</th><th style="width:120px;">상태</th><th style="width:100px;">진척도</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="text-center py-5 text-muted">등록된 프로젝트가 없습니다.</td></tr>'}</tbody></table></div></div>`;
+    } 
+    else {
+      const rows = globalData.issues.sort((a,b) => new Date(b.created_at) - new Date(a.created_at)).map(i => {
+        const p = globalData.projects.find(prj => prj.project_id === i.project_id);
+        const resolvedBadge = i.resolution ? `<span class="badge bg-success ms-2">✅ 해결법 존재</span>` : '';
+        return `
+        <tr class="cursor-pointer align-middle" onclick="viewArchiveDetail('issue', '${i.issue_id}')" onmouseover="this.style.backgroundColor='#f8f9fa'" onmouseout="this.style.backgroundColor=''">
+          <td><span class="badge bg-light text-dark border px-2 py-1">${p ? p.project_name : '미지정'}</span></td>
+          <td><strong class="text-dark fs-6">${i.title}</strong> ${resolvedBadge}</td>
+          <td class="text-center"><span class="badge bg-${getIssueBadgeClass(i.status).split(' ')[0]} text-white shadow-sm">${i.status}</span></td>
+          <td class="text-center">${formatDateOnly(i.due_date) || '-'}</td>
+          <td><span class="small text-muted">${formatAssignees(i.assignees) || '미지정'}</span></td>
+        </tr>`;
+      }).join('');
+      contentArea.innerHTML = `<div class="card shadow-sm border-0"><div class="card-body p-0"><table class="table table-hover mb-0"><thead class="table-light"><tr><th style="width:200px;">소속 프로젝트</th><th>이슈 제목</th><th class="text-center" style="width:120px;">상태</th><th class="text-center" style="width:120px;">목표일</th><th style="width:250px;">담당자</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="text-center py-5 text-muted">등록된 이슈가 없습니다.</td></tr>'}</tbody></table></div></div>`;
+    }
+  }
+
+  function viewArchiveDetail(type, id) {
+    const root = document.getElementById('app-root');
+    if (type === 'project') {
+      const p = globalData.projects.find(x => x.project_id === id); if(!p) { alert('데이터를 찾을 수 없습니다.'); return renderArchive(root, 'projects'); }
+      const pIssues = globalData.issues.filter(i => i.project_id === id); const iRows = pIssues.map(i => `<tr><td class="fw-bold">${i.title}</td><td class="text-center"><span class="badge bg-${getIssueBadgeClass(i.status).split(' ')[0]} text-white">${i.status}</span></td><td class="text-center">${formatDateOnly(i.due_date)||'-'}</td><td>${formatAssignees(i.assignees)}</td></tr>`).join('');
+      root.innerHTML = `
+        <div class="mb-3"><button class="btn btn-sm btn-outline-secondary fw-bold" onclick="renderArchive(document.getElementById('app-root'), 'projects')">← 저장소 목록으로</button></div>
+        <div class="card shadow-sm mb-4 border-warning">
+          <div class="card-header bg-warning bg-opacity-10 py-3 d-flex justify-content-between align-items-center border-bottom border-warning"><h4 class="mb-0 text-dark fw-bold">📁 [조회전용] ${p.project_name}</h4><span class="badge bg-${getIssueBadgeClass(p.status).split(' ')[0]} text-white fs-6 shadow-sm">${p.status}</span></div>
+          <div class="card-body">
+            <div class="row g-3 mb-4 pb-3 border-bottom">
+              <div class="col-md-3"><small class="text-muted fw-bold d-block mb-1">고객사</small><span class="fs-6">${p.client_name || '-'}</span></div>
+              <div class="col-md-3"><small class="text-primary fw-bold d-block mb-1">분류</small><span class="badge bg-secondary border fs-6">${p.category || '미분류'}</span></div>
+              <div class="col-md-3"><small class="text-primary fw-bold d-block mb-1">책임자(PM)</small><span class="fs-6 fw-bold">${formatPos(p.owner) || '-'}</span></div>
+              <div class="col-md-3"><small class="text-warning text-dark fw-bold d-block mb-1">최종 승인자</small><span class="fs-6">${formatPos(p.approver) || '-'}</span></div>
+            </div>
+            <div class="mb-4 pb-3 border-bottom"><small class="text-muted fw-bold d-block mb-1">🔗 프로젝트 링크</small>${p.project_link ? `<a href="${p.project_link}" target="_blank" class="fw-bold">${p.project_link}</a>` : '<span class="text-muted small">등록된 링크가 없습니다.</span>'}</div>
+            <div class="mb-4"><small class="text-muted fw-bold d-block mb-2">프로젝트 상세 설명</small><div class="bg-light p-3 rounded border" style="white-space: pre-wrap; min-height: 100px;">${p.description || '<span class="text-black-50">내용이 없습니다.</span>'}</div></div>
+            <h6 class="mt-4 fw-bold text-dark mb-3">📝 관련된 이슈 내역 <span class="badge bg-secondary rounded-pill">${pIssues.length}건</span></h6>
+            <div class="table-responsive"><table class="table table-bordered table-hover align-middle small"><thead class="table-light text-center"><tr><th>이슈명</th><th style="width:100px;">상태</th><th style="width:120px;">목표일</th><th style="width:200px;">담당자</th></tr></thead><tbody>${iRows || '<tr><td colspan="4" class="text-center py-3 text-muted">관련된 이슈가 없습니다.</td></tr>'}</tbody></table></div>
+          </div>
+          <div class="card-footer bg-light text-center py-2 fw-bold text-danger">⚠️ 본 화면은 전사 지식 열람용이므로 내용을 수정할 수 없습니다.</div>
+        </div>`;
+    } else {
+      const i = globalData.issues.find(x => x.issue_id === id); if(!i) { alert('데이터를 찾을 수 없습니다.'); return renderArchive(root, 'issues'); }
+      const p = globalData.projects.find(prj => prj.project_id === i.project_id);
+      root.innerHTML = `
+        <div class="mb-3"><button class="btn btn-sm btn-outline-secondary fw-bold" onclick="renderArchive(document.getElementById('app-root'), 'issues')">← 저장소 목록으로</button></div>
+        <div class="card shadow-sm border-info">
+          <div class="card-header bg-info bg-opacity-10 py-3 d-flex justify-content-between align-items-center border-bottom border-info"><h4 class="mb-0 text-dark fw-bold">📝 [조회전용] ${i.title}</h4><span class="badge bg-${getIssueBadgeClass(i.status).split(' ')[0]} text-white fs-6 shadow-sm">${i.status}</span></div>
+          <div class="card-body">
+            <div class="row mb-4 pb-3 border-bottom g-3">
+              <div class="col-md-3"><small class="text-muted fw-bold d-block mb-1">소속 프로젝트</small><span class="badge bg-light text-dark border fs-6">${p ? p.project_name : '미지정'}</span></div>
+              <div class="col-md-3"><small class="text-success fw-bold d-block mb-1">담당자</small><span class="fs-6">${formatAssignees(i.assignees) || '-'}</span></div>
+              <div class="col-md-3"><small class="text-danger fw-bold d-block mb-1">목표일</small><span class="fs-6">${formatDateOnly(i.due_date) || '-'}</span></div>
+              <div class="col-md-3"><small class="text-dark fw-bold d-block mb-1">작성자</small><span class="fs-6">${formatPos(i.reporter) || '-'}</span></div>
+            </div>
+            <div class="mb-4 pb-3 border-bottom"><small class="text-muted fw-bold d-block mb-2">이슈 상세 내용</small><div class="bg-light p-4 rounded border shadow-inner fs-6" style="white-space: pre-wrap; min-height: 100px; line-height: 1.7;">${i.description || '<span class="text-black-50">내용이 없습니다.</span>'}</div></div>
+            <h6 class="fw-bold text-primary mb-3">💡 지식 자산 (Knowledge)</h6>
+            <div class="row"><div class="col-md-6 mb-3"><strong class="text-danger small d-block mb-1">🔍 발생 원인 (Root Cause)</strong><div class="bg-danger bg-opacity-10 p-3 rounded border border-danger border-opacity-25 fs-6" style="white-space:pre-wrap; min-height:80px;">${i.root_cause || '<span class="text-black-50">미등록</span>'}</div></div><div class="col-md-6 mb-3"><strong class="text-success small d-block mb-1">✅ 해결 방법 (Resolution)</strong><div class="bg-success bg-opacity-10 p-3 rounded border border-success border-opacity-25 fs-6" style="white-space:pre-wrap; min-height:80px;">${i.resolution || '<span class="text-black-50">미등록</span>'}</div></div></div>
+          </div>
+          <div class="card-footer bg-light text-center py-2 fw-bold text-danger">⚠️ 본 화면은 전사 지식 열람용이므로 내용을 수정할 수 없습니다.</div>
+        </div>`;
+    }
+  }
+</script>
